@@ -23,6 +23,7 @@ import (
 // Manifest is one plugin definition, stored as <name>.json.
 type Manifest struct {
 	Name        string            `json:"name"`
+	Aliases     []string          `json:"aliases,omitempty"` // extra CLI names: anyplug <alias> ...
 	Version     string            `json:"version,omitempty"`
 	Description string            `json:"description,omitempty"`
 	Author      string            `json:"author,omitempty"`
@@ -93,6 +94,13 @@ func ValidName(name string) bool { return nameRe.MatchString(name) }
 func (m Manifest) Validate() error {
 	if !ValidName(m.Name) {
 		return fmt.Errorf("invalid name %q: lowercase letters, digits, - and _ (2-32 chars)", m.Name)
+	}
+	seen := map[string]bool{m.Name: true}
+	for _, a := range m.Aliases {
+		if !ValidName(a) || seen[a] {
+			return fmt.Errorf("alias %q: must be a valid plugin name, distinct from the name and other aliases", a)
+		}
+		seen[a] = true
 	}
 	if strings.TrimSpace(m.Exec) == "" {
 		return errors.New("exec is required")

@@ -62,40 +62,158 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	return o, nil
 }
 
+// conn is the resolved Anytype connection for one plugin invocation.
+type conn struct {
+	base    string
+	spaceID string
+	apiKey  string
+}
+
+// resolveConn turns flags, environment variables and config.json into a
+// connection (flags win over env, env over config).
+func resolveConn(o options) (conn, error) {
+	cfgPath, err := config.DefaultPath()
+	if err != nil {
+		return conn{}, fmt.Errorf("config path: %w", err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return conn{}, fmt.Errorf("config: %w", err)
+	}
+	c := conn{
+		base:    firstNonEmpty(o.url, os.Getenv("ANYTYPE_API_URL"), cfg.APIURL, anclient.DefaultBaseURL),
+		spaceID: firstNonEmpty(o.space, os.Getenv("ANYTYPE_SPACE_ID"), cfg.SpaceID),
+		apiKey:  firstNonEmpty(o.key, os.Getenv("ANYTYPE_API_KEY")),
+	}
+	if c.apiKey == "" {
+		if f := firstNonEmpty(o.keyFile, os.Getenv("ANYTYPE_API_KEY_FILE"), cfg.KeyFile); f != "" {
+			b, err := os.ReadFile(config.ExpandHome(f))
+			if err != nil {
+				return conn{}, fmt.Errorf("read key file: %w", err)
+			}
+			c.apiKey = strings.TrimSpace(string(b))
+		} else {
+			c.apiKey = cfg.APIKey
+		}
+	}
+	if c.spaceID == "" {
+		return conn{}, errors.New("no space id: pass --space or set ANYTYPE_SPACE_ID")
+	}
+	if c.apiKey == "" {
+		return conn{}, errors.New("no API key: pass --key / --key-file or set ANYTYPE_API_KEY")
+	}
+	return c, nil
+}
+
+// recurrenceProps are the task properties anytype-recur reads and writes.
+var recurrenceProps = []anclient.PropertyDef{
+	{Key: "recurrent", Name: "Recurrent", Format: "checkbox"},
+	{Key: "recur_interval", Name: "Recur interval", Format: "multi_select", Options: []anclient.OptionDef{
+		{Name: "Day(s)"}, {Name: "Week(s)"}, {Name: "Month(s)"}, {Name: "Year(s)"},
+	}},
+	{Key: "next_due_date", Name: "Next due date", Format: "date"},
+}
+
+// runInit makes the space ready for the plugin: ensures the three properties
+// exist, the task type lists them as fields, and the interval property carries
+// every supported option. It is idempotent and safe to re-run.
+func runInit(args []string, stdout, stderr io.Writer) error {
+	o, err := parseFlags(args, stderr)
+	if err != nil {
+		return err
+	}
+	c, err := resolveConn(o)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	cl := anclient.New(c.base, c.apiKey, c.spaceID)
+
+	hasType, err := cl.HasType(ctx, o.typeKey)
+	if err != nil {
+		return fmt.Errorf("type %s: %w", o.typeKey, err)
+	}
+	if !hasType {
+		return fmt.Errorf("type %q not found in space %s", o.typeKey, c.spaceID)
+	}
+
+	created := 0
+	for _, p := range recurrenceProps {
+		has, err := cl.HasProperty(ctx, p.Key)
+		if err != nil {
+			return fmt.Errorf("properties: %w", err)
+		}
+		if has {
+			continue
+		}
+		if err := cl.CreateProperty(ctx, p); err != nil {
+			return fmt.Errorf("create property %s: %w", p.Key, err)
+		}
+		created++
+	}
+
+	keys, err := cl.TypePropertyKeys(ctx, o.typeKey)
+	if err != nil {
+		return fmt.Errorf("type fields: %w", err)
+	}
+	have := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		have[k] = true
+	}
+	var missing []string
+	for _, p := range recurrenceProps {
+		if !have[p.Key] {
+			missing = append(missing, p.Key)
+		}
+	}
+	fieldsAdded := 0
+	if len(missing) > 0 {
+		if err := cl.AddTypeProperties(ctx, o.typeKey, missing); err != nil {
+			return fmt.Errorf("add type fields: %w", err)
+		}
+		fieldsAdded = len(missing)
+	}
+
+	optionsExtended := 0
+	for _, p := range recurrenceProps {
+		if len(p.Options) == 0 {
+			continue
+		}
+		added, err := cl.AddMissingOptions(ctx, o.typeKey, p)
+		if err != nil {
+			return fmt.Errorf("options %s: %w", p.Key, err)
+		}
+		if added {
+			optionsExtended++
+		}
+	}
+
+	fmt.Fprintf(stdout, "anytype-recur init — space %s, type %s\n", c.spaceID, o.typeKey)
+	fmt.Fprintf(stdout, "  properties created: %d, type fields added: %d, option sets extended: %d\n", created, fieldsAdded, optionsExtended)
+	if created == 0 && fieldsAdded == 0 && optionsExtended == 0 {
+		fmt.Fprintln(stdout, "  already initialized")
+	}
+	return nil
+}
+
 func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "init" {
+		return runInit(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "run" {
+		args = args[1:]
+	}
 	o, err := parseFlags(args, stderr)
 	if err != nil {
 		return err
 	}
 
-	cfgPath, err := config.DefaultPath()
+	c, err := resolveConn(o)
 	if err != nil {
-		return fmt.Errorf("config path: %w", err)
-	}
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-
-	base := firstNonEmpty(o.url, os.Getenv("ANYTYPE_API_URL"), cfg.APIURL, anclient.DefaultBaseURL)
-	spaceID := firstNonEmpty(o.space, os.Getenv("ANYTYPE_SPACE_ID"), cfg.SpaceID)
-	apiKey := firstNonEmpty(o.key, os.Getenv("ANYTYPE_API_KEY"))
-	if apiKey == "" {
-		if f := firstNonEmpty(o.keyFile, os.Getenv("ANYTYPE_API_KEY_FILE"), cfg.KeyFile); f != "" {
-			b, err := os.ReadFile(config.ExpandHome(f))
-			if err != nil {
-				return fmt.Errorf("read key file: %w", err)
-			}
-			apiKey = strings.TrimSpace(string(b))
-		} else {
-			apiKey = cfg.APIKey
-		}
-	}
-	if spaceID == "" {
-		return errors.New("no space id: pass --space or set ANYTYPE_SPACE_ID")
-	}
-	if apiKey == "" {
-		return errors.New("no API key: pass --key / --key-file or set ANYTYPE_API_KEY")
+		return err
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -103,7 +221,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
-	cl := anclient.New(base, apiKey, spaceID)
+	cl := anclient.New(c.base, c.apiKey, c.spaceID)
 	rows, err := cl.SearchTasks(ctx, o.typeKey)
 	if err != nil {
 		return fmt.Errorf("search tasks: %w", err)

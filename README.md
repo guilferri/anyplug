@@ -80,12 +80,21 @@ anyplug daemon [--tick 30s] [--once]
 anyplug add <manifest.json>       validate + install a manifest
 anyplug rm <name>                 remove a manifest
 anyplug space init [--space <id>] [--name AnyPlug]
+anyplug <plugin> [args...]        run a plugin's own CLI (aliases work too)
 anyplug --version
 ```
 
 `anyplug daemon` is the scheduler: every tick it checks which enabled plugins
 are due (`last_run + every <= now`) and runs them one after another.
 `--once` checks once and exits, for a systemd timer if you prefer that.
+
+Every installed plugin is also a subcommand of anyplug: `anyplug <name|alias>`
+runs the plugin's executable with your arguments and streams its output. The
+recurrence plugin ships an idempotent setup command:
+
+```
+anyplug recur init
+```
 
 ## AnyPlug space in Anytype
 

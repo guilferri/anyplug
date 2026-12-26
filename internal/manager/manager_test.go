@@ -375,3 +375,26 @@ func TestRunOnePublishes(t *testing.T) {
 		t.Errorf("state = %+v, want LastStatus OK and LastOutput set", ps)
 	}
 }
+
+func TestRunCLI(t *testing.T) {
+	dir := t.TempDir()
+	script := writeScript(t, dir, `printf '%s|%s|%s\n' "$1" "$2" "$ANYPLUG_PLUGIN"`)
+	cfg := &config.Config{APIKey: "k"}
+	var out, errOut strings.Builder
+	err := (Settings{}).RunCLI(context.Background(), cfg, manifest.Manifest{Name: "demo", Exec: script}, []string{"init", "--x"}, strings.NewReader(""), &out, &errOut)
+	if err != nil {
+		t.Fatalf("RunCLI() error = %v", err)
+	}
+	if got := strings.TrimSpace(out.String()); got != "init|--x|demo" {
+		t.Errorf("output = %q, want init|--x|demo", got)
+	}
+
+	bad := writeScript(t, dir, `echo boom >&2; exit 3`)
+	err = (Settings{}).RunCLI(context.Background(), cfg, manifest.Manifest{Name: "demo", Exec: bad}, nil, nil, &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "demo") {
+		t.Errorf("RunCLI(failing) error = %v, want exit error", err)
+	}
+	if !strings.Contains(errOut.String(), "boom") {
+		t.Errorf("stderr = %q, want the plugin's stderr streamed", errOut.String())
+	}
+}

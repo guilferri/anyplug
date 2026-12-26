@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -202,6 +204,19 @@ func (s Settings) RunOne(ctx context.Context, cfg *config.Config, st *state.Stat
 		}
 	}
 	return res
+}
+
+// RunCLI runs the plugin executable with the given arguments, streaming its
+// stdin/stdout/stderr. anyplug's plugin subcommands (`anyplug <plugin> ...`)
+// use it to expose each plugin's own CLI.
+func (s Settings) RunCLI(ctx context.Context, cfg *config.Config, m manifest.Manifest, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	cmd := exec.CommandContext(ctx, config.ExpandHome(m.Exec), args...)
+	cmd.Env = s.PluginEnv(cfg, m)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: %w", m.Name, err)
+	}
+	return nil
 }
 
 // statusOf maps a run result to the word published in plugin_status.

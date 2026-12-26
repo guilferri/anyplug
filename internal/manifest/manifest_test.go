@@ -166,3 +166,20 @@ func TestLoadUnreadableDir(t *testing.T) {
 		t.Errorf("Load(unreadable) = %v, %v; want nil, one error", ms, errs)
 	}
 }
+
+func TestAliases(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := Manifest{Name: "demo", Aliases: []string{"dm", "dem-o"}, Exec: bin, Every: "1h"}
+	if err := m.Validate(); err != nil {
+		t.Fatalf("Validate(aliases) error = %v", err)
+	}
+	for _, bad := range [][]string{{"demo"}, {"dm", "dm"}, {"Bad Name"}, {""}} {
+		m.Aliases = bad
+		if err := m.Validate(); err == nil {
+			t.Errorf("Validate(aliases %v) error = nil, want alias error", bad)
+		}
+	}
+}

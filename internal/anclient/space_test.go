@@ -393,3 +393,130 @@ func TestAddTypeProperties(t *testing.T) {
 		t.Errorf("ops = %v, want add_property plugin_install and plugin_howto", ops)
 	}
 }
+
+func TestPropertyOptions(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/spaces/sp1/properties/recur_interval/options" {
+			t.Errorf("path = %s, want options of recur_interval", r.URL.Path)
+		}
+		writeBody(t, w, `{"data":[{"name":"Week(s)"},{"name":"Month(s)"}]}`)
+	})
+	opts, err := c.PropertyOptions(context.Background(), "recur_interval")
+	if err != nil || len(opts) != 2 || opts[0] != "Week(s)" {
+		t.Fatalf("PropertyOptions() = %v, %v; want [Week(s) Month(s)]", opts, err)
+	}
+}
+
+func TestPropertyOptionsErrors(t *testing.T) {
+	t.Run("api error", func(t *testing.T) {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNotFound) })
+		if _, err := c.PropertyOptions(context.Background(), "k"); err == nil {
+			t.Error("PropertyOptions() error = nil, want API error")
+		}
+	})
+	t.Run("bad json", func(t *testing.T) {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) { writeBody(t, w, `{`) })
+		if _, err := c.PropertyOptions(context.Background(), "k"); err == nil {
+			t.Error("PropertyOptions() error = nil, want decode error")
+		}
+	})
+}
+
+func TestAddMissingOptions(t *testing.T) {
+	p := PropertyDef{Key: "recur_interval", Name: "Recur interval", Format: "multi_select", Options: []OptionDef{
+		{Name: "Day(s)"}, {Name: "Week(s)"}, {Name: "Month(s)"}, {Name: "Year(s)"},
+	}}
+	t.Run("up to date", func(t *testing.T) {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			writeBody(t, w, `{"data":[{"name":"Day(s)"},{"name":"Week(s)"},{"name":"Month(s)"},{"name":"Year(s)"}]}`)
+		})
+		added, err := c.AddMissingOptions(context.Background(), "task", p)
+		if err != nil || added {
+			t.Errorf("AddMissingOptions() = %v, %v; want false, nil", added, err)
+		}
+	})
+	t.Run("extends vocabulary", func(t *testing.T) {
+		var query string
+		var defs []map[string]any
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/options"):
+				writeBody(t, w, `{"data":[{"name":"Week(s)"}]}`)
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/types/task"):
+				writeBody(t, w, `{"blocks":[{"properties":[{"property":"name"},{"property":"recur_interval"}]}]}`)
+			case r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/types/task"):
+				query = r.URL.RawQuery
+				var body struct {
+					PropertyDefinitions []map[string]any `json:"property_definitions"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode patch: %v", err)
+				}
+				defs = body.PropertyDefinitions
+				writeBody(t, w, `{}`)
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		added, err := c.AddMissingOptions(context.Background(), "task", p)
+		if err != nil || !added {
+			t.Fatalf("AddMissingOptions() = %v, %v; want true, nil", added, err)
+		}
+		if !strings.Contains(query, "create_missing_options=true") {
+			t.Errorf("query = %q, want create_missing_options=true", query)
+		}
+		if len(defs) != 2 || defs[0]["property"] != "name" {
+			t.Fatalf("defs = %v, want name and recur_interval", defs)
+		}
+		opts, _ := defs[1]["options"].([]any)
+		if len(opts) != 4 || defs[1]["format"] != "multi_select" {
+			t.Errorf("recur_interval def = %v, want format multi_select and 4 options", defs[1])
+		}
+	})
+	t.Run("property not a type field", func(t *testing.T) {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/options") {
+				writeBody(t, w, `{"data":[]}`)
+				return
+			}
+			writeBody(t, w, `{"blocks":[{"properties":[{"property":"name"}]}]}`)
+		})
+		if _, err := c.AddMissingOptions(context.Background(), "task", p); err == nil || !strings.Contains(err.Error(), "not a field") {
+			t.Errorf("AddMissingOptions() error = %v, want not-a-field error", err)
+		}
+	})
+	t.Run("options lookup error", func(t *testing.T) {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+		if _, err := c.AddMissingOptions(context.Background(), "task", p); err == nil {
+			t.Error("AddMissingOptions() error = nil, want options error")
+		}
+	})
+	t.Run("type fields error", func(t *testing.T) {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/options") {
+				writeBody(t, w, `{"data":[]}`)
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+		})
+		if _, err := c.AddMissingOptions(context.Background(), "task", p); err == nil {
+			t.Error("AddMissingOptions() error = nil, want type error")
+		}
+	})
+	t.Run("patch error", func(t *testing.T) {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/options"):
+				writeBody(t, w, `{"data":[]}`)
+			case r.Method == http.MethodGet:
+				writeBody(t, w, `{"blocks":[{"properties":[{"property":"recur_interval"}]}]}`)
+			default:
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		})
+		if _, err := c.AddMissingOptions(context.Background(), "task", p); err == nil {
+			t.Error("AddMissingOptions() error = nil, want patch error")
+		}
+	})
+}

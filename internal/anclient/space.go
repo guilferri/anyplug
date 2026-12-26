@@ -201,6 +201,75 @@ func (c *Client) AddTypeProperties(ctx context.Context, typeKey string, keys []s
 	return err
 }
 
+// PropertyOptions lists the option names of a select or multi_select property.
+func (c *Client) PropertyOptions(ctx context.Context, key string) ([]string, error) {
+	data, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/v2/spaces/%s/properties/%s/options", url.PathEscape(c.SpaceID), url.PathEscape(key)), nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Data []struct {
+			Name string `json:"name"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("property options %s: %w", key, err)
+	}
+	names := make([]string, 0, len(resp.Data))
+	for _, o := range resp.Data {
+		names = append(names, o.Name)
+	}
+	return names, nil
+}
+
+// AddMissingOptions adds the options of p that its property lacks. Anytype
+// only lets an existing select vocabulary grow through a type-wide field list,
+// so it replaces the type's list (same keys, p with its full options) with
+// create_missing_options=true. It reports whether anything was added.
+func (c *Client) AddMissingOptions(ctx context.Context, typeKey string, p PropertyDef) (bool, error) {
+	have, err := c.PropertyOptions(ctx, p.Key)
+	if err != nil {
+		return false, err
+	}
+	seen := make(map[string]bool, len(have))
+	for _, n := range have {
+		seen[n] = true
+	}
+	missing := false
+	for _, o := range p.Options {
+		if !seen[o.Name] {
+			missing = true
+			break
+		}
+	}
+	if !missing {
+		return false, nil
+	}
+	keys, err := c.TypePropertyKeys(ctx, typeKey)
+	if err != nil {
+		return false, err
+	}
+	defs := make([]map[string]any, 0, len(keys))
+	found := false
+	for _, k := range keys {
+		if k == p.Key {
+			found = true
+			defs = append(defs, map[string]any{"property": p.Key, "format": p.Format, "options": p.Options})
+			continue
+		}
+		defs = append(defs, map[string]any{"property": k})
+	}
+	if !found {
+		return false, fmt.Errorf("property %q is not a field of type %q", p.Key, typeKey)
+	}
+	body := map[string]any{"property_definitions": defs}
+	path := fmt.Sprintf("/v2/spaces/%s/types/%s?create_missing_options=true", url.PathEscape(c.SpaceID), url.PathEscape(typeKey))
+	if _, err := c.do(ctx, http.MethodPatch, path, body); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // Query is a created saved query and the id of its first view.
 type Query struct {
 	ID     string
