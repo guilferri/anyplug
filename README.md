@@ -160,7 +160,7 @@ A failed run is recorded and retried on the next interval.
 ```
 cmd/anyplug/          manager CLI + daemon
 cmd/anytype-recur/    first plugin: recurrence rollover
-internal/anclient/    Local API client (v1 reads, v2 set_properties)
+internal/anclient/    Local API client (v2 search + set_properties, typed APIError)
 internal/config/      config + credential loading
 internal/manifest/    manifest parsing/validation
 internal/schedule/    "is it due?"

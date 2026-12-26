@@ -18,7 +18,7 @@ func must(t *testing.T, s string) time.Time {
 
 func TestPlanWeeklyOverdue(t *testing.T) {
 	now := must(t, "2026-12-26T04:41:00Z") // 2026-12-26 01:41 BRT (Saturday)
-	due := must(t, "2024-04-21T03:00:00Z")  // Sunday 2024-04-21 00:00 BRT
+	due := must(t, "2024-04-21T03:00:00Z") // Sunday 2024-04-21 00:00 BRT
 	acts := Plan([]Task{{
 		ID: "1", Name: "Lavar Roupas", Recurrent: true, Done: true, Status: "To Do",
 		Due: &due, IntervalName: "Week(s)",

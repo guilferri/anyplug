@@ -60,17 +60,21 @@ func main() {
 	defer cancel()
 
 	cl := anclient.New(base, apiKey, spaceID)
-	objs, err := cl.ListObjects(ctx)
+	rows, err := cl.SearchTasks(ctx, *typeKey)
 	if err != nil {
-		fatal("list objects: %v", err)
+		fatal("search tasks: %v", err)
 	}
 
 	var tasks []recur.Task
-	for _, o := range objs {
-		if o.Type == nil || o.Type.Key != *typeKey {
-			continue
+	for _, r := range rows {
+		interval := ""
+		if len(r.RecurInterval) > 0 {
+			interval = r.RecurInterval[0]
 		}
-		tasks = append(tasks, toTask(o))
+		tasks = append(tasks, recur.Task{
+			ID: r.ID, Name: r.Name, Recurrent: r.Recurrent, Done: r.Done,
+			Status: r.Status, Due: r.DueDate, NextDue: r.NextDueDate, IntervalName: interval,
+		})
 	}
 
 	now := time.Now()
@@ -127,33 +131,6 @@ func main() {
 	if failed > 0 {
 		os.Exit(1)
 	}
-}
-
-func toTask(o anclient.Object) recur.Task {
-	t := recur.Task{ID: o.ID, Name: o.Name}
-	if p := o.Prop("recurrent"); p != nil && p.Checkbox != nil {
-		t.Recurrent = *p.Checkbox
-	}
-	if p := o.Prop("done"); p != nil && p.Checkbox != nil {
-		t.Done = *p.Checkbox
-	}
-	if p := o.Prop("status"); p != nil && p.Select != nil {
-		t.Status = p.Select.Name
-	}
-	if p := o.Prop("due_date"); p != nil && p.Date != nil {
-		if v, err := time.Parse(time.RFC3339, *p.Date); err == nil {
-			t.Due = &v
-		}
-	}
-	if p := o.Prop("next_due_date"); p != nil && p.Date != nil {
-		if v, err := time.Parse(time.RFC3339, *p.Date); err == nil {
-			t.NextDue = &v
-		}
-	}
-	if p := o.Prop("recur_interval"); p != nil && len(p.MultiSelect) > 0 {
-		t.IntervalName = p.MultiSelect[0].Name
-	}
-	return t
 }
 
 func firstNonEmpty(vs ...string) string {

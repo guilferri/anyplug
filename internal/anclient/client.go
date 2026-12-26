@@ -1,11 +1,12 @@
-// Package anclient is a small client for the Anytype Local API (v1 reads,
-// v2 writes) — only what the plugins in this repo need.
+// Package anclient is a small client for the Anytype Local API v2 — the
+// search, read and set_properties calls the plugins in this repo need.
 package anclient
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,71 +17,50 @@ import (
 // DefaultBaseURL is where the Anytype desktop app serves its Local API.
 const DefaultBaseURL = "http://127.0.0.1:31009"
 
-// APIVersion header value used by this build.
+// APIVersion is the Anytype-Version header value this client speaks
+// (same value as the community Go SDK's APIVersion).
 const APIVersion = "2025-11-08"
+
+// ErrNotFound matches any 404 from the API.
+var ErrNotFound = errors.New("not found")
+
+// APIError is the body a non-2xx response carries: {"code","message"}.
+type APIError struct {
+	Status  int    `json:"status"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *APIError) Error() string {
+	if e.Code == "" {
+		return fmt.Sprintf("request failed with status %d: %s", e.Status, e.Message)
+	}
+	return fmt.Sprintf("request failed with status %d (%s): %s", e.Status, e.Code, e.Message)
+}
+
+func (e *APIError) Is(target error) bool {
+	return target == ErrNotFound && e.Status == http.StatusNotFound
+}
 
 // Client talks to one space.
 type Client struct {
 	BaseURL string
 	Key     string
-	Space   string
+	SpaceID string
 	HTTP    *http.Client
 }
 
 // New returns a client with sane defaults.
-func New(baseURL, key, space string) *Client {
+func New(baseURL, key, spaceID string) *Client {
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
 	return &Client{
 		BaseURL: strings.TrimRight(baseURL, "/"),
 		Key:     key,
-		Space:   space,
+		SpaceID: spaceID,
 		HTTP:    &http.Client{Timeout: 60 * time.Second},
 	}
-}
-
-// Tag is a select / multi_select option value.
-type Tag struct {
-	Key  string `json:"key"`
-	Name string `json:"name"`
-}
-
-// Property is one property value as returned by the v1 listing.
-type Property struct {
-	Key         string  `json:"key"`
-	Name        string  `json:"name"`
-	Format      string  `json:"format"`
-	Text        *string `json:"text"`
-	Checkbox    *bool   `json:"checkbox"`
-	Number      *float64 `json:"number"`
-	Date        *string `json:"date"`
-	Select      *Tag    `json:"select"`
-	MultiSelect []Tag   `json:"multi_select"`
-}
-
-// Object is one object as returned by the v1 listing.
-type Object struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Type       *TypeRef   `json:"type"`
-	Properties []Property `json:"properties"`
-}
-
-// TypeRef is the type of an object.
-type TypeRef struct {
-	Key  string `json:"key"`
-	Name string `json:"name"`
-}
-
-// Prop returns the property with the given key, or nil.
-func (o Object) Prop(key string) *Property {
-	for i := range o.Properties {
-		if o.Properties[i].Key == key {
-			return &o.Properties[i]
-		}
-	}
-	return nil
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any) ([]byte, error) {
@@ -98,9 +78,8 @@ func (c *Client) do(ctx context.Context, method, path string, body any) ([]byte,
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Key)
 	req.Header.Set("Anytype-Version", APIVersion)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", method, path, err)
@@ -108,7 +87,10 @@ func (c *Client) do(ctx context.Context, method, path string, body any) ([]byte,
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("%s %s: HTTP %d: %s", method, path, resp.StatusCode, snippet(data))
+		apiErr := &APIError{Status: resp.StatusCode, Message: snippet(data)}
+		_ = json.Unmarshal(data, apiErr) // keep Code/Message from the wire when present
+		apiErr.Status = resp.StatusCode
+		return nil, fmt.Errorf("%s %s: %w", method, path, apiErr)
 	}
 	return data, nil
 }
@@ -121,39 +103,114 @@ func snippet(b []byte) string {
 	return s
 }
 
-// ListObjects pages through every object of the space, de-duplicated by id
-// (the listing is known to return the same id twice across pages).
-func (c *Client) ListObjects(ctx context.Context) ([]Object, error) {
+// TaskFields are the task properties SearchTasks asks the API to return.
+var TaskFields = []string{"name", "status", "recurrent", "done", "due_date", "next_due_date", "recur_interval"}
+
+// Task is one compact task row: only the properties the recurrence plugin reads.
+type Task struct {
+	ID            string
+	Name          string
+	Recurrent     bool
+	Done          bool
+	Status        string
+	DueDate       *time.Time
+	NextDueDate   *time.Time
+	RecurInterval []string
+}
+
+// SearchTasks lists the objects of a type through POST …/search (the
+// documented way to find objects — enumerating GET …/objects is discouraged)
+// and keeps the recurrence-relevant properties.
+func (c *Client) SearchTasks(ctx context.Context, typeKey string) ([]Task, error) {
 	const page = 100
-	var out []Object
+	var out []Task
 	seen := map[string]bool{}
 	for offset := 0; offset < 1_000_000; offset += page {
-		path := fmt.Sprintf("/v1/spaces/%s/objects?limit=%d&offset=%d", c.Space, page, offset)
-		data, err := c.do(ctx, http.MethodGet, path, nil)
+		path := fmt.Sprintf("/v2/spaces/%s/search?limit=%d&offset=%d", c.SpaceID, page, offset)
+		body := map[string]any{"type": typeKey, "fields": TaskFields}
+		data, err := c.do(ctx, http.MethodPost, path, body)
 		if err != nil {
 			return nil, err
 		}
 		var resp struct {
-			Data       []Object `json:"data"`
-			Pagination struct {
-				HasMore bool `json:"has_more"`
-			} `json:"pagination"`
+			Data []struct {
+				ID         string         `json:"id"`
+				Name       string         `json:"name"`
+				Properties map[string]any `json:"properties"`
+			} `json:"data"`
+			HasMore bool `json:"has_more"`
 		}
 		if err := json.Unmarshal(data, &resp); err != nil {
-			return nil, fmt.Errorf("list objects: %w", err)
+			return nil, fmt.Errorf("search %s: %w", typeKey, err)
 		}
-		for _, o := range resp.Data {
-			if seen[o.ID] {
+		for _, r := range resp.Data {
+			if seen[r.ID] {
 				continue
 			}
-			seen[o.ID] = true
-			out = append(out, o)
+			seen[r.ID] = true
+			out = append(out, taskFromRow(r.ID, r.Name, r.Properties))
 		}
-		if !resp.Pagination.HasMore {
+		if !resp.HasMore || len(resp.Data) == 0 {
 			break
 		}
 	}
 	return out, nil
+}
+
+func taskFromRow(id, name string, props map[string]any) Task {
+	return Task{
+		ID:            id,
+		Name:          name,
+		Recurrent:     asBool(props["recurrent"]),
+		Done:          asBool(props["done"]),
+		Status:        asString(firstOf(props["status"])),
+		DueDate:       asDate(props["due_date"]),
+		NextDueDate:   asDate(props["next_due_date"]),
+		RecurInterval: asStrings(props["recur_interval"]),
+	}
+}
+
+func firstOf(v any) any {
+	if arr, ok := v.([]any); ok && len(arr) > 0 {
+		return arr[0]
+	}
+	return v
+}
+
+func asBool(v any) bool {
+	b, _ := v.(bool)
+	return b
+}
+
+func asString(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func asStrings(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, x := range arr {
+		if s, ok := x.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func asDate(v any) *time.Time {
+	s, ok := v.(string)
+	if !ok {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return nil
+	}
+	return &t
 }
 
 // SetProperties applies a set_properties op to one object (v2 PATCH).
@@ -163,6 +220,6 @@ func (c *Client) SetProperties(ctx context.Context, id string, props map[string]
 			map[string]any{"op": "set_properties", "set": props},
 		},
 	}
-	_, err := c.do(ctx, http.MethodPatch, fmt.Sprintf("/v2/spaces/%s/objects/%s", c.Space, id), body)
+	_, err := c.do(ctx, http.MethodPatch, fmt.Sprintf("/v2/spaces/%s/objects/%s", c.SpaceID, id), body)
 	return err
 }
