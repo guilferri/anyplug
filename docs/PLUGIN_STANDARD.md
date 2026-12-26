@@ -37,7 +37,7 @@ Example:
   "version": "0.2.0",
   "description": "Rolls recurring Anytype tasks forward when they are marked done",
   "author": "Guilherme Ferreira",
-  "homepage": "https://github.com/OWNER/anyplug",
+  "homepage": "https://github.com/guilferri/anyplug",
   "license": "MIT",
   "requires": "anyplug >= 0.2.0; Anytype API 2025-11-08",
   "install": "anyplug add ~/.config/anyplug/plugins/recurrence.json",
