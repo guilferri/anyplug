@@ -7,6 +7,7 @@ package publish
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"anyplug/internal/anclient"
@@ -29,6 +30,12 @@ const (
 	PropOutput      = "plugin_output"
 	PropRunNow      = "plugin_run_now"
 	PropVersion     = "plugin_version"
+	PropAuthor      = "plugin_author"
+	PropHomepage    = "plugin_homepage"
+	PropLicense     = "plugin_license"
+	PropRequires    = "plugin_requires"
+	PropInstall     = "plugin_install"
+	PropHowTo       = "plugin_howto"
 	PropDescription = "description"
 )
 
@@ -54,6 +61,12 @@ var Schema = []anclient.PropertyDef{
 	{Key: PropOutput, Name: "Output", Format: "text"},
 	{Key: PropRunNow, Name: "Run now", Format: "checkbox"},
 	{Key: PropVersion, Name: "Version", Format: "text"},
+	{Key: PropAuthor, Name: "Author", Format: "text"},
+	{Key: PropHomepage, Name: "Homepage", Format: "url"},
+	{Key: PropLicense, Name: "License", Format: "text"},
+	{Key: PropRequires, Name: "Requires", Format: "text"},
+	{Key: PropInstall, Name: "Install", Format: "text"},
+	{Key: PropHowTo, Name: "How to use", Format: "text"},
 }
 
 // Doc is the landing page text of the AnyPlug space.
@@ -119,8 +132,18 @@ func Properties(m manifest.Manifest, st *state.PluginState) map[string]any {
 		PropEvery:   m.Every,
 		PropVersion: m.Version,
 	}
-	if m.Description != "" {
-		props[PropDescription] = m.Description
+	for k, v := range map[string]string{
+		PropDescription: m.Description,
+		PropAuthor:      m.Author,
+		PropHomepage:    m.Homepage,
+		PropLicense:     m.License,
+		PropRequires:    m.Requires,
+		PropInstall:     m.Install,
+		PropHowTo:       m.HowTo,
+	} {
+		if strings.TrimSpace(v) != "" {
+			props[k] = v
+		}
 	}
 	if st == nil || st.LastRun == nil {
 		props[PropStatus] = state.StatusNever

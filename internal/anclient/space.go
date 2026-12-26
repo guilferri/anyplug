@@ -164,6 +164,43 @@ func (c *Client) CreateType(ctx context.Context, name, key, plural string, prope
 	return err
 }
 
+// TypePropertyKeys returns the property keys of a type's field list.
+func (c *Client) TypePropertyKeys(ctx context.Context, typeKey string) ([]string, error) {
+	data, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/v2/spaces/%s/types/%s", url.PathEscape(c.SpaceID), url.PathEscape(typeKey)), nil)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Blocks []struct {
+			Properties []struct {
+				Property string `json:"property"`
+			} `json:"properties"`
+		} `json:"blocks"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("type %s: %w", typeKey, err)
+	}
+	var keys []string
+	for _, b := range doc.Blocks {
+		for _, p := range b.Properties {
+			if p.Property != "" {
+				keys = append(keys, p.Property)
+			}
+		}
+	}
+	return keys, nil
+}
+
+// AddTypeProperties appends properties to a type's field list.
+func (c *Client) AddTypeProperties(ctx context.Context, typeKey string, keys []string) error {
+	ops := make([]map[string]string, 0, len(keys))
+	for _, k := range keys {
+		ops = append(ops, map[string]string{"op": "add_property", "property": k})
+	}
+	_, err := c.do(ctx, http.MethodPatch, fmt.Sprintf("/v2/spaces/%s/types/%s", url.PathEscape(c.SpaceID), url.PathEscape(typeKey)), map[string]any{"ops": ops})
+	return err
+}
+
 // Query is a created saved query and the id of its first view.
 type Query struct {
 	ID     string

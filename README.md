@@ -95,7 +95,8 @@ Anytype objects:
 
 - type **Plugin** (`plugin`) with one object per manifest: `Enabled`, `Every`,
   `Status` (Never / OK / Failed / Timeout), `Last run`, `Next run`, `Last exit`,
-  `Duration ms`, `Message`, `Output`, `Run now`, `Version`, `Description`;
+  `Duration ms`, `Message`, `Output`, `Run now`, `Version`, `Description`,
+  `Author`, `Homepage`, `License`, `Requires`, `Install`, `How to use`;
 - a saved query **Plugins** sorted by name, pinned first in the space sidebar
   as a `view` widget, so the live table is one click away inside Anytype;
 - a landing page **AnyPlug** describing the space.
@@ -112,6 +113,12 @@ The ids live in `config.json` under `publish` (`space_id`, `type_key`,
 
 Publishing is best effort: if the space is unreachable the daemon warns and
 keeps running plugins locally.
+
+To write a plugin (manifest fields, environment, exit codes, installation and
+how-to conventions), see **[docs/PLUGIN_STANDARD.md](docs/PLUGIN_STANDARD.md)**.
+A manifest can carry `author`, `homepage`, `license`, `requires`, `install` and
+`howto`; anyplug mirrors them onto the plugin's Anytype object so each plugin
+documents itself inside the AnyPlug space.
 
 ## Plugin manifest
 
@@ -224,6 +231,7 @@ internal/runner/      subprocess runner with timeout
 internal/state/       last-run state
 internal/text/        rune-safe truncation helpers
 internal/recur/       pure recurrence rules (no I/O — liftable into anytype-heart)
+docs/PLUGIN_STANDARD.md   how to write a plugin for anyplug / the AnyPlug space
 contrib/              systemd unit
 examples/             a manifest
 ```

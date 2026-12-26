@@ -74,11 +74,30 @@ func TestReadError(t *testing.T) {
 }
 
 func TestPropertiesNeverRun(t *testing.T) {
-	m := manifest.Manifest{Name: "demo", Every: "@hourly", Version: "0.1.0", Description: "does things"}
+	m := manifest.Manifest{
+		Name: "demo", Every: "@hourly", Version: "0.1.0", Description: "does things",
+		Author: "A", Homepage: "https://example.com", License: "MIT", Requires: "anyplug >= 0.1.0",
+		Install: "anyplug add demo.json", HowTo: "Tick a task, mark it done.",
+	}
 	props := Properties(m, nil)
 	if props[PropStatus] != state.StatusNever || props[PropEnabled] != true || props[PropEvery] != "@hourly" ||
 		props[PropVersion] != "0.1.0" || props[PropDescription] != "does things" {
 		t.Errorf("Properties() = %v, want status Never, enabled true, every/version/description mirrored", props)
+	}
+	for k, want := range map[string]string{
+		PropAuthor: "A", PropHomepage: "https://example.com", PropLicense: "MIT",
+		PropRequires: "anyplug >= 0.1.0", PropInstall: "anyplug add demo.json", PropHowTo: "Tick a task, mark it done.",
+	} {
+		if props[k] != want {
+			t.Errorf("Properties()[%s] = %v, want %q", k, props[k], want)
+		}
+	}
+	// Empty optional fields are omitted, not published as blank values.
+	props = Properties(manifest.Manifest{Name: "demo", Every: "1h"}, nil)
+	for _, k := range []string{PropAuthor, PropHomepage, PropLicense, PropRequires, PropInstall, PropHowTo, PropDescription} {
+		if _, ok := props[k]; ok {
+			t.Errorf("Properties() has %s for an unset field, want it omitted", k)
+		}
 	}
 	if _, ok := props[PropLastRun]; ok {
 		t.Errorf("Properties() has %s for a never-run plugin, want it absent", PropLastRun)

@@ -342,3 +342,54 @@ func TestCreateWidgetErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestTypePropertyKeys(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/spaces/sp1/types/plugin" {
+			t.Errorf("path = %s, want type document", r.URL.Path)
+		}
+		writeBody(t, w, `{"blocks":[{"type":"dataview","properties":[{"property":"name"},{"property":"plugin_enabled"},{"property":""}]}]}`)
+	})
+	keys, err := c.TypePropertyKeys(context.Background(), "plugin")
+	if err != nil || len(keys) != 2 || keys[1] != "plugin_enabled" {
+		t.Fatalf("TypePropertyKeys() = %v, %v; want [name plugin_enabled]", keys, err)
+	}
+}
+
+func TestTypePropertyKeysErrors(t *testing.T) {
+	t.Run("api error", func(t *testing.T) {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNotFound) })
+		if _, err := c.TypePropertyKeys(context.Background(), "plugin"); err == nil {
+			t.Error("TypePropertyKeys() error = nil, want API error")
+		}
+	})
+	t.Run("bad json", func(t *testing.T) {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) { writeBody(t, w, `{`) })
+		if _, err := c.TypePropertyKeys(context.Background(), "plugin"); err == nil {
+			t.Error("TypePropertyKeys() error = nil, want decode error")
+		}
+	})
+}
+
+func TestAddTypeProperties(t *testing.T) {
+	var ops []map[string]string
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch || r.URL.Path != "/v2/spaces/sp1/types/plugin" {
+			t.Errorf("request = %s %s, want PATCH types/plugin", r.Method, r.URL.Path)
+		}
+		var body struct {
+			Ops []map[string]string `json:"ops"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		ops = body.Ops
+		writeBody(t, w, `{}`)
+	})
+	if err := c.AddTypeProperties(context.Background(), "plugin", []string{"plugin_install", "plugin_howto"}); err != nil {
+		t.Fatalf("AddTypeProperties() error = %v", err)
+	}
+	if len(ops) != 2 || ops[0]["op"] != "add_property" || ops[0]["property"] != "plugin_install" {
+		t.Errorf("ops = %v, want add_property plugin_install and plugin_howto", ops)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +25,12 @@ type Manifest struct {
 	Name        string            `json:"name"`
 	Version     string            `json:"version,omitempty"`
 	Description string            `json:"description,omitempty"`
+	Author      string            `json:"author,omitempty"`
+	Homepage    string            `json:"homepage,omitempty"`
+	License     string            `json:"license,omitempty"`
+	Requires    string            `json:"requires,omitempty"`
+	Install     string            `json:"install,omitempty"`
+	HowTo       string            `json:"howto,omitempty"`
 	Exec        string            `json:"exec"`
 	Args        []string          `json:"args,omitempty"`
 	Every       string            `json:"every,omitempty"` // "1h" or "@hourly" / "@daily" / "@weekly"
@@ -100,6 +107,12 @@ func (m Manifest) Validate() error {
 	}
 	if _, err := m.Interval(); err != nil {
 		return err
+	}
+	if m.Homepage != "" {
+		u, err := url.Parse(m.Homepage)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("homepage %q: must be an http(s) URL", m.Homepage)
+		}
 	}
 	return nil
 }

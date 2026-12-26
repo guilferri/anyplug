@@ -18,12 +18,13 @@ import (
 )
 
 type fakeAPI struct {
-	t       *testing.T
-	spaces  []map[string]any
-	props   map[string]bool
-	types   map[string]bool
-	fail    string
-	created map[string]int
+	t          *testing.T
+	spaces     []map[string]any
+	props      map[string]bool
+	types      map[string]bool
+	typeFields []string
+	fail       string
+	created    map[string]int
 }
 
 func newFake(t *testing.T) *fakeAPI {
@@ -68,10 +69,26 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.write(w, `{"code":"not_found","message":"no such type"}`)
 			return
 		}
-		f.write(w, `{"id":"t1"}`)
+		propsJSON, _ := json.Marshal(f.propList())
+		f.write(w, `{"blocks":[{"type":"dataview","properties":`+string(propsJSON)+`}]}`)
+	case r.Method == http.MethodPatch && strings.Contains(r.URL.Path, "/types/"):
+		var body struct {
+			Ops []struct {
+				Property string `json:"property"`
+			} `json:"ops"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			f.t.Errorf("decode type patch: %v", err)
+		}
+		f.created["add type fields"]++
+		for _, op := range body.Ops {
+			f.typeFields = append(f.typeFields, op.Property)
+		}
+		f.write(w, `{}`)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/types"):
 		f.created["create type"]++
 		f.types["plugin"] = true
+		f.typeFields = append(append([]string{}, publishSchemaKeys()...), "description")
 		f.write(w, `{"key":"plugin"}`)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/queries"):
 		f.created["create query"]++
@@ -89,6 +106,21 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		f.write(w, `{}`)
 	}
+}
+
+// propList renders the type's field list as the type document does.
+func (f *fakeAPI) propList() []map[string]string {
+	out := make([]map[string]string, 0, len(f.typeFields))
+	for _, k := range f.typeFields {
+		out = append(out, map[string]string{"property": k})
+	}
+	return out
+}
+
+// completeType marks the type as present with every schema field.
+func (f *fakeAPI) completeType() {
+	f.types["plugin"] = true
+	f.typeFields = append(append([]string{}, publishSchemaKeys()...), "description")
 }
 
 func (f *fakeAPI) write(w http.ResponseWriter, body string) {
@@ -141,7 +173,7 @@ func TestInitFreshSpace(t *testing.T) {
 	if err := run(context.Background(), "", "AnyPlug", &out); err != nil {
 		t.Fatalf("run() error = %v", err)
 	}
-	if f.created["create space"] != 1 || f.created["create property"] != 11 || f.created["create type"] != 1 ||
+	if f.created["create space"] != 1 || f.created["create property"] != len(publishSchemaKeys()) || f.created["create type"] != 1 ||
 		f.created["create query"] != 1 || f.created["create page"] != 1 || f.created["create widget"] != 1 {
 		t.Errorf("created = %v, want 1 space, 11 properties, 1 type, 1 query, 1 page, 1 widget", f.created)
 	}
@@ -161,7 +193,7 @@ func TestInitIdempotent(t *testing.T) {
 	for _, p := range publishSchemaKeys() {
 		f.props[p] = true
 	}
-	f.types["plugin"] = true
+	f.completeType()
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	path := writeConfig(t, srv.URL, map[string]any{
@@ -172,7 +204,7 @@ func TestInitIdempotent(t *testing.T) {
 	if err := run(context.Background(), "", "AnyPlug", &out); err != nil {
 		t.Fatalf("run() error = %v", err)
 	}
-	for _, k := range []string{"create space", "create property", "create type", "create query", "create page", "create widget"} {
+	for _, k := range []string{"create space", "create property", "create type", "add type fields", "create query", "create page", "create widget"} {
 		if f.created[k] != 0 {
 			t.Errorf("created[%s] = %d, want 0 on an already-complete space", k, f.created[k])
 		}
@@ -189,7 +221,7 @@ func TestInitFindsSpaceByName(t *testing.T) {
 	for _, p := range publishSchemaKeys() {
 		f.props[p] = true
 	}
-	f.types["plugin"] = true
+	f.completeType()
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	path := writeConfig(t, srv.URL, nil)
@@ -211,7 +243,7 @@ func TestInitUsesSpaceFlag(t *testing.T) {
 	for _, p := range publishSchemaKeys() {
 		f.props[p] = true
 	}
-	f.types["plugin"] = true
+	f.completeType()
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	path := writeConfig(t, srv.URL, nil)
@@ -225,6 +257,43 @@ func TestInitUsesSpaceFlag(t *testing.T) {
 	}
 	if f.created["create space"] != 0 {
 		t.Errorf("create space = %d, want 0 with --space", f.created["create space"])
+	}
+}
+
+func TestInitAddsMissingTypeFields(t *testing.T) {
+	f := newFake(t)
+	for _, p := range publishSchemaKeys() {
+		f.props[p] = true
+	}
+	f.types["plugin"] = true
+	f.typeFields = []string{"name", "plugin_enabled", "plugin_every"} // an older schema
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	writeConfig(t, srv.URL, map[string]any{
+		"space_id": "sp1", "query_id": "q1", "view_id": "v1", "page_id": "page1", "widget_id": "w1",
+	})
+
+	var out bytes.Buffer
+	if err := run(context.Background(), "", "AnyPlug", &out); err != nil {
+		t.Fatalf("run() error = %v", err)
+	}
+	if f.created["add type fields"] != 1 {
+		t.Fatalf("add type fields calls = %d, want 1", f.created["add type fields"])
+	}
+	have := map[string]bool{}
+	for _, k := range f.typeFields {
+		have[k] = true
+	}
+	for _, k := range publishSchemaKeys() {
+		if !have[k] {
+			t.Errorf("type fields missing %s after init", k)
+		}
+	}
+	if !have["description"] {
+		t.Error("type fields missing description after init")
+	}
+	if !strings.Contains(out.String(), "type fields added:") {
+		t.Errorf("output = %q, want the type fields added count", out.String())
 	}
 }
 
@@ -259,6 +328,25 @@ func TestInitErrors(t *testing.T) {
 				t.Errorf("run() error = %v, want it to mention %q", err, c.wantErr)
 			}
 		})
+	}
+}
+
+func TestInitAddTypePropertiesError(t *testing.T) {
+	f := newFake(t)
+	for _, p := range publishSchemaKeys() {
+		f.props[p] = true
+	}
+	f.types["plugin"] = true
+	f.typeFields = []string{"name"}
+	f.fail = "PATCH /v2/spaces/sp-new/types"
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	writeConfig(t, srv.URL, nil)
+
+	var out bytes.Buffer
+	err := run(context.Background(), "", "AnyPlug", &out)
+	if err == nil || !strings.Contains(err.Error(), "add type properties") {
+		t.Errorf("run() error = %v, want add type properties error", err)
 	}
 }
 

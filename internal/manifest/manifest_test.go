@@ -87,7 +87,10 @@ func TestValidate(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	valid := Manifest{Name: "demo", Exec: bin, Every: "1h"}
+	valid := Manifest{
+		Name: "demo", Exec: bin, Every: "1h", Homepage: "https://example.com/demo",
+		Author: "A", License: "MIT", Requires: "anyplug >= 0.1.0", Install: "anyplug add demo.json", HowTo: "Do the thing.",
+	}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("Validate(%+v) error = %v, want nil", valid, err)
 	}
@@ -102,6 +105,8 @@ func TestValidate(t *testing.T) {
 		{"bad timeout", Manifest{Name: "demo", Exec: bin, Every: "1h", Timeout: "soon"}},
 		{"negative timeout", Manifest{Name: "demo", Exec: bin, Every: "1h", Timeout: "-1m"}},
 		{"missing every", Manifest{Name: "demo", Exec: bin}},
+		{"bad homepage", Manifest{Name: "demo", Exec: bin, Every: "1h", Homepage: "not a url"}},
+		{"ftp homepage", Manifest{Name: "demo", Exec: bin, Every: "1h", Homepage: "ftp://example.com/x"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

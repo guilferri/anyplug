@@ -109,6 +109,7 @@ func run(parent context.Context, spaceID, name string, out io.Writer) error {
 		return fmt.Errorf("type: %w", err)
 	}
 	typeCreated := false
+	fieldsAdded := 0
 	if !hasType {
 		keys := make([]string, 0, len(publish.Schema)+1)
 		for _, p := range publish.Schema {
@@ -119,6 +120,31 @@ func run(parent context.Context, spaceID, name string, out io.Writer) error {
 			return fmt.Errorf("create type: %w", err)
 		}
 		typeCreated = true
+	} else {
+		// Existing spaces may predate newer schema fields: add what is missing.
+		existing, err := api.TypePropertyKeys(parent, pub.TypeKey)
+		if err != nil {
+			return fmt.Errorf("type fields: %w", err)
+		}
+		have := make(map[string]bool, len(existing))
+		for _, k := range existing {
+			have[k] = true
+		}
+		var missing []string
+		for _, p := range publish.Schema {
+			if !have[p.Key] {
+				missing = append(missing, p.Key)
+			}
+		}
+		if !have[publish.PropDescription] {
+			missing = append(missing, publish.PropDescription)
+		}
+		if len(missing) > 0 {
+			if err := api.AddTypeProperties(parent, pub.TypeKey, missing); err != nil {
+				return fmt.Errorf("add type properties: %w", err)
+			}
+			fieldsAdded = len(missing)
+		}
 	}
 
 	if pub.QueryID == "" {
@@ -147,7 +173,7 @@ func run(parent context.Context, spaceID, name string, out io.Writer) error {
 		return fmt.Errorf("save config: %w", err)
 	}
 	fmt.Fprintf(out, "AnyPlug space %s ready\n", pub.SpaceID)
-	fmt.Fprintf(out, "  properties created: %d, type created: %v\n", createdProps, typeCreated)
+	fmt.Fprintf(out, "  properties created: %d, type created: %v, type fields added: %d\n", createdProps, typeCreated, fieldsAdded)
 	fmt.Fprintf(out, "  query %s (view %s)\n  page %s\n  widget %s\n", pub.QueryID, pub.ViewID, pub.PageID, pub.WidgetID)
 	fmt.Fprintf(out, "  saved to %s\n", manager.Active.ConfigPath)
 	return nil
