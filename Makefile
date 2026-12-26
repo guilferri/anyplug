@@ -9,7 +9,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 ##@ Build
 
 build: ## Build both binaries into bin/
-	$(GO) build -ldflags "-X main.version=$(VERSION)" -o bin/anyplug ./cmd/anyplug
+	$(GO) build -ldflags "-X anyplug/internal/manager.Version=$(VERSION)" -o bin/anyplug .
 	$(GO) build -o bin/anytype-recur ./cmd/anytype-recur
 
 install: build ## Install both binaries into $(PREFIX)

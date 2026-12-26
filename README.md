@@ -23,11 +23,11 @@ and records every run. Every automation you adopt goes through it.
 ## Build
 
 ```sh
-go build -o ~/.local/bin/anyplug       ./cmd/anyplug
+go build -o ~/.local/bin/anyplug       .
 go build -o ~/.local/bin/anytype-recur ./cmd/anytype-recur
 ```
 
-Go 1.22+, standard library only — no dependencies.
+Go 1.27.4+. The only dependency is `spf13/cobra` (same as anytype-cli).
 
 ## Setup
 
@@ -50,12 +50,12 @@ Environment overrides: `ANYTYPE_API_URL`, `ANYTYPE_SPACE_ID`,
 ## CLI
 
 ```
-anyplug list                      plugins, schedule, last run, exit code, next run
+anyplug list                      plugins, schedule, last run, exit code, next run (alias: status)
 anyplug run <name> | --all        run now (prints the plugin's output)
 anyplug daemon [--tick 30s] [--once]
 anyplug add <manifest.json>       validate + install a manifest
 anyplug rm <name>                 remove a manifest
-anyplug version
+anyplug --version
 ```
 
 `anyplug daemon` is the scheduler: every tick it checks which enabled plugins
@@ -158,8 +158,11 @@ A failed run is recorded and retried on the next interval.
 ## Layout
 
 ```
-cmd/anyplug/          manager CLI + daemon
+main.go               anyplug entry point (calls cmd.Execute)
+cmd/root.go           cobra root command; persistent flags --config, --plugins-dir, --state-dir
+cmd/list/ cmd/run/ cmd/daemon/ cmd/add/ cmd/rm/   one package per command (NewXxxCmd)
 cmd/anytype-recur/    first plugin: recurrence rollover
+internal/manager/     shared settings, plugin env, runner glue, run log
 internal/anclient/    Local API client (v2 search + set_properties, typed APIError)
 internal/config/      config + credential loading
 internal/manifest/    manifest parsing/validation
