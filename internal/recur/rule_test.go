@@ -1,0 +1,93 @@
+package recur
+
+import (
+	"testing"
+	"time"
+)
+
+func brt() *time.Location { return time.FixedZone("BRT", -3*3600) }
+
+func must(t *testing.T, s string) time.Time {
+	t.Helper()
+	v, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestPlanWeeklyOverdue(t *testing.T) {
+	now := must(t, "2026-12-26T04:41:00Z") // 2026-12-26 01:41 BRT (Saturday)
+	due := must(t, "2024-04-21T03:00:00Z")  // Sunday 2024-04-21 00:00 BRT
+	acts := Plan([]Task{{
+		ID: "1", Name: "Lavar Roupas", Recurrent: true, Done: true, Status: "To Do",
+		Due: &due, IntervalName: "Week(s)",
+	}}, now)
+	if len(acts) != 1 || !acts[0].Roll {
+		t.Fatalf("want a roll, got %+v", acts)
+	}
+	if got := acts[0].NewDue.UTC().Format(time.RFC3339); got != "2026-12-27T03:00:00Z" {
+		t.Errorf("new due = %s, want 2026-12-27T03:00:00Z", got)
+	}
+	if got := acts[0].NewNext.UTC().Format(time.RFC3339); got != "2027-01-03T03:00:00Z" {
+		t.Errorf("new next = %s, want 2027-01-03T03:00:00Z", got)
+	}
+}
+
+func TestPlanDoneToday(t *testing.T) {
+	now := must(t, "2026-12-26T04:41:00Z")
+	due := must(t, "2026-12-26T03:00:00Z")
+	acts := Plan([]Task{{ID: "1", Recurrent: true, Status: "Done", Due: &due, IntervalName: "Week(s)"}}, now)
+	if len(acts) != 1 || !acts[0].Roll {
+		t.Fatalf("want a roll, got %+v", acts)
+	}
+	if got := acts[0].NewDue.UTC().Format(time.RFC3339); got != "2027-01-02T03:00:00Z" {
+		t.Errorf("new due = %s", got)
+	}
+}
+
+func TestPlanDoneFutureDue(t *testing.T) {
+	// Done early: due date is still in the future, must advance one interval.
+	now := must(t, "2026-12-26T04:41:00Z")
+	due := must(t, "2026-12-27T03:00:00Z")
+	acts := Plan([]Task{{ID: "1", Recurrent: true, Done: true, Due: &due, IntervalName: "Week(s)"}}, now)
+	if !acts[0].Roll || acts[0].NewDue.UTC().Format(time.RFC3339) != "2027-01-03T03:00:00Z" {
+		t.Errorf("got %+v", acts)
+	}
+}
+
+func TestPlanNotDoneAndBadInterval(t *testing.T) {
+	now := must(t, "2026-12-26T04:41:00Z")
+	due := must(t, "2024-04-21T03:00:00Z")
+	acts := Plan([]Task{
+		{ID: "1", Recurrent: true, Due: &due, IntervalName: "Week(s)"},
+		{ID: "2", Recurrent: true, Done: true, Due: &due, IntervalName: "Fortnight(s)"},
+		{ID: "3", Recurrent: false, Done: true, Due: &due, IntervalName: "Week(s)"},
+	}, now)
+	if len(acts) != 2 {
+		t.Fatalf("non-recurrent should be skipped, got %d actions", len(acts))
+	}
+	for _, a := range acts {
+		if a.Roll {
+			t.Errorf("should not roll: %+v", a)
+		}
+		if a.Reason == "" {
+			t.Errorf("missing reason: %+v", a)
+		}
+	}
+}
+
+func TestParseInterval(t *testing.T) {
+	for in, want := range map[string]string{
+		"Week(s)": "week", "Day(s)": "day", "Month(s)": "month", "Year(s)": "year",
+		"weekly": "week", "days": "day", "Hour(s)": "hour",
+	} {
+		iv, err := ParseInterval(in)
+		if err != nil || iv.Unit != want {
+			t.Errorf("ParseInterval(%q) = %v, %v; want %s", in, iv, err, want)
+		}
+	}
+	if _, err := ParseInterval("Fortnight(s)"); err == nil {
+		t.Error("fortnight should fail")
+	}
+}

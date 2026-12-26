@@ -1,0 +1,21 @@
+package schedule
+
+import (
+	"testing"
+	"time"
+)
+
+func TestDue(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	if !Due(nil, time.Hour, now) {
+		t.Fatal("never run should be due")
+	}
+	hourAgo := now.Add(-time.Hour)
+	if !Due(&hourAgo, time.Hour, now) {
+		t.Fatal("exactly at interval should be due")
+	}
+	minuteAgo := now.Add(-time.Minute)
+	if Due(&minuteAgo, time.Hour, now) {
+		t.Fatal("recently run should not be due")
+	}
+}

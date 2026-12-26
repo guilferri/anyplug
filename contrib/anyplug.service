@@ -1,0 +1,13 @@
+[Unit]
+Description=anyplug — Anytype plugin manager daemon
+Documentation=file:///srv/fast/Gits/anyplug/README.md
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/anyplug daemon --tick 30s
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target
