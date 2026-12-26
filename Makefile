@@ -1,4 +1,4 @@
-.PHONY: all build install test vet fmt lint cover cover-html cover-check tools clean
+.PHONY: all build install test vet fmt lint check cover cover-html cover-check tools clean
 
 all: build
 
@@ -44,6 +44,8 @@ fmt: ## Format the tree
 
 lint: ## Run golangci-lint
 	golangci-lint run ./...
+
+check: vet lint cover-check ## Run the CI gate locally (vet, lint, tests + coverage)
 
 tools: ## Install the development tools into $(PREFIX)
 	GOBIN=$(PREFIX) $(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
