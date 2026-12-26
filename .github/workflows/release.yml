@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Resolve version
+        id: version
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "Resolving existing tag ${GITHUB_REF_NAME}"
+            exit 0
+          fi
+
+          last=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1 || true)
+          next=$(scripts/next-version.sh "$last")
+          if [ -z "$next" ]; then
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "No release-worthy commits since ${last:-the first commit}; nothing to tag."
+            exit 0
+          fi
+
+          echo "tag=${next}" >> "$GITHUB_OUTPUT"
+          echo "Tagging ${next} (previous: ${last:-none})"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$next" -m "Release $next"
+          git push origin "$next"
+
+      - name: Build release binaries
+        if: steps.version.outputs.tag != ''
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            goos=${target%/*}
+            goarch=${target#*/}
+            name="anyplug_${TAG}_${goos}_${goarch}"
+            out="dist/${name}"
+            ext=""
+            if [ "$goos" = "windows" ]; then ext=".exe"; fi
+            mkdir -p "$out"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath \
+              -ldflags "-s -w -X anyplug/internal/manager.Version=${version}" \
+              -o "${out}/anyplug${ext}" .
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath \
+              -ldflags "-s -w" -o "${out}/anytype-recur${ext}" ./cmd/anytype-recur
+            cp README.md LICENSE "$out/"
+            cp docs/PLUGIN_STANDARD.md "${out}/PLUGIN_STANDARD.md"
+            if [ "$goos" = "windows" ]; then
+              (cd dist && zip -qr "${name}.zip" "$name")
+            else
+              (cd dist && tar -czf "${name}.tar.gz" "$name")
+            fi
+            rm -rf "$out"
+          done
+          (cd dist && sha256sum ./*.tar.gz ./*.zip > checksums.txt)
+
+      - name: Create GitHub release
+        if: steps.version.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "anyplug ${TAG}" --generate-notes
+          fi
