@@ -29,14 +29,20 @@ var (
 
 // Execute runs the root command.
 func Execute() {
-	if setupErr != nil {
-		fmt.Fprintf(os.Stderr, "✗ %v\n", setupErr)
-		os.Exit(1)
-	}
-	if err := rootCmd.Execute(); err != nil {
+	if err := execute(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "✗ %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// execute runs the root command with args and returns its error instead of
+// exiting, so tests can cover the failure paths.
+func execute(args []string) error {
+	if setupErr != nil {
+		return setupErr
+	}
+	rootCmd.SetArgs(args)
+	return rootCmd.Execute()
 }
 
 func init() {

@@ -19,3 +19,13 @@ func TestDue(t *testing.T) {
 		t.Fatal("recently run should not be due")
 	}
 }
+
+func TestNext(t *testing.T) {
+	if got := Next(nil, time.Hour); !got.IsZero() {
+		t.Errorf("Next(nil) = %v, want zero time", got)
+	}
+	last := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	if got, want := Next(&last, time.Hour), last.Add(time.Hour); !got.Equal(want) {
+		t.Errorf("Next(last, 1h) = %v, want %v", got, want)
+	}
+}

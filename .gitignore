@@ -1,3 +1,5 @@
 /anyplug
 /anytype-recur
 /bin/
+/cover*.out
+/coverage.html

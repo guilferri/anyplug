@@ -1,0 +1,16 @@
+# go-test-coverage configuration, enforced by `make cover-check` and CI.
+#
+# Thresholds apply to statement coverage (Go's -coverprofile): per file,
+# per package and overall.
+profile: cover.out
+
+threshold:
+  file: 80
+  package: 85
+  total: 90
+
+# Thin entrypoints that only call os.Exit. The logic they wrap is covered
+# through cmd/root.go and cmd/anytype-recur/main.go's run().
+exclude:
+  paths:
+    - ^main\.go$

@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"anyplug/internal/config"
 	"anyplug/internal/manifest"
 	"anyplug/internal/runner"
+	"anyplug/internal/state"
 )
 
 func TestConfigAppliesEnvOverrides(t *testing.T) {
@@ -121,5 +123,129 @@ func TestDefaultSettings(t *testing.T) {
 	}
 	if got, want := (Settings{StateDir: "/st/anyplug"}).StatePath(), "/st/anyplug/state.json"; got != want {
 		t.Errorf("StatePath() = %q, want %q", got, want)
+	}
+}
+
+func TestDefaultSettingsError(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("ANYPLUG_PLUGINS_DIR", "")
+	t.Setenv("ANYPLUG_STATE_DIR", "")
+	t.Setenv("HOME", "")
+	if _, err := DefaultSettings(); err == nil {
+		t.Error("DefaultSettings() error = nil, want missing-home error")
+	}
+}
+
+func TestConfigLoadError(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(p, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (Settings{ConfigPath: p}).Config(); err == nil {
+		t.Error("Config() error = nil, want parse error")
+	}
+}
+
+func TestPluginEnvWithoutCredentials(t *testing.T) {
+	cfg := &config.Config{KeyFile: filepath.Join(t.TempDir(), "missing-key")}
+	env := "|" + strings.Join((Settings{}).PluginEnv(cfg, manifest.Manifest{Name: "demo"}), "|") + "|"
+	for _, unwanted := range []string{"|ANYTYPE_API_KEY=", "|ANYTYPE_API_URL=", "|ANYTYPE_SPACE_ID="} {
+		if strings.Contains(env, unwanted) {
+			t.Errorf("PluginEnv() contains %q, want it omitted", unwanted)
+		}
+	}
+}
+
+func TestAppendLogErrors(t *testing.T) {
+	t.Run("state dir is a file", func(t *testing.T) {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "state")
+		if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := (Settings{StateDir: file}).AppendLog(manifest.Manifest{Name: "demo"}, runner.Result{}); err == nil {
+			t.Error("AppendLog() error = nil, want mkdir error")
+		}
+	})
+	t.Run("log path is a directory", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "log.jsonl"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := (Settings{StateDir: dir}).AppendLog(manifest.Manifest{Name: "demo"}, runner.Result{}); err == nil {
+			t.Error("AppendLog() error = nil, want open error")
+		}
+	})
+}
+
+func writeScript(t *testing.T, dir, body string) string {
+	t.Helper()
+	p := filepath.Join(dir, "plugin.sh")
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestRunOne(t *testing.T) {
+	dir := t.TempDir()
+	script := writeScript(t, dir, `echo "hello from plugin"`)
+	s := Settings{StateDir: filepath.Join(dir, "state")}
+	m := manifest.Manifest{Name: "demo", Exec: script}
+	st := &state.State{Plugins: map[string]*state.PluginState{}}
+
+	res := s.RunOne(context.Background(), &config.Config{}, st, m)
+	if res.Err != nil || res.ExitCode != 0 || !strings.Contains(res.Output, "hello from plugin") {
+		t.Fatalf("RunOne() = %+v, want exit 0 with plugin output", res)
+	}
+	ps := st.Plugins["demo"]
+	if ps == nil || ps.LastRun == nil || ps.LastExit != 0 || !strings.Contains(ps.LastMessage, "hello from plugin") {
+		t.Fatalf("state = %+v, want demo record with last run, exit 0 and message", ps)
+	}
+	b, err := os.ReadFile(filepath.Join(s.StateDir, "log.jsonl"))
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	if !strings.Contains(string(b), `"plugin":"demo"`) {
+		t.Errorf("log.jsonl = %q, want a demo entry", b)
+	}
+}
+
+func TestRunOneReportsLogFailure(t *testing.T) {
+	dir := t.TempDir()
+	script := writeScript(t, dir, `exit 0`)
+	stateDir := filepath.Join(dir, "state")
+	if err := os.MkdirAll(filepath.Join(stateDir, "log.jsonl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st := &state.State{Plugins: map[string]*state.PluginState{}}
+	res := (Settings{StateDir: stateDir}).RunOne(context.Background(), &config.Config{}, st, manifest.Manifest{Name: "demo", Exec: script})
+	if res.Err != nil || res.ExitCode != 0 {
+		t.Fatalf("RunOne() = %+v, want exit 0 even when the log cannot be written", res)
+	}
+}
+
+func TestPlugins(t *testing.T) {
+	dir := t.TempDir()
+	script := writeScript(t, dir, `exit 0`)
+	body := `{"name":"demo","exec":"` + script + `","every":"1h"}`
+	if err := os.WriteFile(filepath.Join(dir, "demo.json"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ms, problems := (Settings{PluginsDir: dir}).Plugins()
+	if len(ms) != 1 || ms[0].Name != "demo" || len(problems) != 0 {
+		t.Errorf("Plugins() = %+v, %v; want [demo], no problems", ms, problems)
+	}
+}
+
+func TestDefaultSettingsStateDirError(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "/cfg")
+	t.Setenv("ANYPLUG_PLUGINS_DIR", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("ANYPLUG_STATE_DIR", "")
+	t.Setenv("HOME", "")
+	if _, err := DefaultSettings(); err == nil {
+		t.Error("DefaultSettings() error = nil, want state-dir error")
 	}
 }

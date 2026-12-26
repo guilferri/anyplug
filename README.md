@@ -29,6 +29,30 @@ go build -o ~/.local/bin/anytype-recur ./cmd/anytype-recur
 
 Go 1.27.4+. The only dependency is `spf13/cobra` (same as anytype-cli).
 
+## Development
+
+`make tools` installs the dev toolchain into `~/.local/bin`:
+
+| tool | version | used for |
+|---|---|---|
+| golangci-lint | v2.16.0 | `make lint` (v2.12.2 cannot type-check a `go 1.27` module) |
+| go-test-coverage | v2.23.1 | `make cover-check` — enforces `.testcoverage.yml` (file 80%, package 85%, total 90%) |
+| govulncheck | latest | known-vulnerability scan |
+
+```sh
+make test         # go test ./...
+make cover        # coverage profile + total statement coverage
+make cover-html   # coverage.html with annotated source
+make cover-check  # tests + thresholds; same gate CI runs
+make lint         # golangci-lint run ./...
+```
+
+Go's profile is statement based (lines) plus per-function percentages via
+`go tool cover -func`; Go has no native branch-coverage mode, so control-flow
+arms are covered with table tests instead. The `os.Exit` entrypoints
+(`main.go`) are excluded in `.testcoverage.yml`; the logic behind them is
+covered through `cmd/root.go` and `cmd/anytype-recur/main.go`'s `run()`.
+
 ## Setup
 
 `~/.config/anyplug/config.json`:

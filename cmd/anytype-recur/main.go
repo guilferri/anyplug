@@ -11,8 +11,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -26,45 +28,74 @@ import (
 )
 
 func main() {
-	dry := flag.Bool("dry-run", false, "print what would change, write nothing")
-	url := flag.String("url", "", "Anytype Local API base URL (env ANYTYPE_API_URL)")
-	space := flag.String("space", "", "space id (env ANYTYPE_SPACE_ID)")
-	key := flag.String("key", "", "API key (env ANYTYPE_API_KEY)")
-	keyFile := flag.String("key-file", "", "file holding the API key (env ANYTYPE_API_KEY_FILE)")
-	typeKey := flag.String("type", "task", "object type key to scan")
-	quiet := flag.Bool("quiet", false, "only print the summary")
-	flag.Parse()
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintf(os.Stderr, "anytype-recur: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+type options struct {
+	dryRun  bool
+	quiet   bool
+	url     string
+	space   string
+	key     string
+	keyFile string
+	typeKey string
+}
+
+// parseFlags reads the plugin's flags.
+func parseFlags(args []string, stderr io.Writer) (options, error) {
+	var o options
+	fs := flag.NewFlagSet("anytype-recur", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.BoolVar(&o.dryRun, "dry-run", false, "print what would change, write nothing")
+	fs.StringVar(&o.url, "url", "", "Anytype Local API base URL (env ANYTYPE_API_URL)")
+	fs.StringVar(&o.space, "space", "", "space id (env ANYTYPE_SPACE_ID)")
+	fs.StringVar(&o.key, "key", "", "API key (env ANYTYPE_API_KEY)")
+	fs.StringVar(&o.keyFile, "key-file", "", "file holding the API key (env ANYTYPE_API_KEY_FILE)")
+	fs.StringVar(&o.typeKey, "type", "task", "object type key to scan")
+	fs.BoolVar(&o.quiet, "quiet", false, "only print the summary")
+	if err := fs.Parse(args); err != nil {
+		return options{}, err
+	}
+	return o, nil
+}
+
+func run(args []string, stdout, stderr io.Writer) error {
+	o, err := parseFlags(args, stderr)
+	if err != nil {
+		return err
+	}
 
 	cfgPath, err := config.DefaultPath()
 	if err != nil {
-		fatalf("config path: %v", err)
+		return fmt.Errorf("config path: %w", err)
 	}
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
-		fatalf("config: %v", err)
+		return fmt.Errorf("config: %w", err)
 	}
 
-	base := firstNonEmpty(*url, os.Getenv("ANYTYPE_API_URL"), cfg.APIURL, anclient.DefaultBaseURL)
-	spaceID := firstNonEmpty(*space, os.Getenv("ANYTYPE_SPACE_ID"), cfg.SpaceID)
-	apiKey := firstNonEmpty(*key, os.Getenv("ANYTYPE_API_KEY"))
+	base := firstNonEmpty(o.url, os.Getenv("ANYTYPE_API_URL"), cfg.APIURL, anclient.DefaultBaseURL)
+	spaceID := firstNonEmpty(o.space, os.Getenv("ANYTYPE_SPACE_ID"), cfg.SpaceID)
+	apiKey := firstNonEmpty(o.key, os.Getenv("ANYTYPE_API_KEY"))
 	if apiKey == "" {
-		if f := firstNonEmpty(*keyFile, os.Getenv("ANYTYPE_API_KEY_FILE"), cfg.KeyFile); f != "" {
+		if f := firstNonEmpty(o.keyFile, os.Getenv("ANYTYPE_API_KEY_FILE"), cfg.KeyFile); f != "" {
 			b, err := os.ReadFile(config.ExpandHome(f))
 			if err != nil {
-				fatalf("read key file: %v", err)
+				return fmt.Errorf("read key file: %w", err)
 			}
 			apiKey = strings.TrimSpace(string(b))
-		} else if k, err := cfg.Key(); err != nil {
-			fatalf("api key: %v", err)
 		} else {
-			apiKey = k
+			apiKey = cfg.APIKey
 		}
 	}
 	if spaceID == "" {
-		fatalf("no space id: pass --space or set ANYTYPE_SPACE_ID")
+		return errors.New("no space id: pass --space or set ANYTYPE_SPACE_ID")
 	}
 	if apiKey == "" {
-		fatalf("no API key: pass --key / --key-file or set ANYTYPE_API_KEY")
+		return errors.New("no API key: pass --key / --key-file or set ANYTYPE_API_KEY")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -73,9 +104,9 @@ func main() {
 	defer cancel()
 
 	cl := anclient.New(base, apiKey, spaceID)
-	rows, err := cl.SearchTasks(ctx, *typeKey)
+	rows, err := cl.SearchTasks(ctx, o.typeKey)
 	if err != nil {
-		fatalf("search tasks: %v", err)
+		return fmt.Errorf("search tasks: %w", err)
 	}
 
 	var tasks []recur.Task
@@ -100,24 +131,24 @@ func main() {
 			skipped++
 		}
 	}
-	if !*quiet {
-		fmt.Printf("anytype-recur %s — %d task(s) scanned, %d recurring, %d to roll, %d skipped\n",
+	if !o.quiet {
+		fmt.Fprintf(stdout, "anytype-recur %s — %d task(s) scanned, %d recurring, %d to roll, %d skipped\n",
 			now.Format("2006-01-02 15:04"), len(tasks), len(acts), toRoll, skipped)
 	}
 
 	failed := 0
 	for _, a := range acts {
 		if !a.Roll {
-			if !*quiet {
-				fmt.Printf("  skip  %-28s %s\n", text.Truncate(a.Task.Name, 27), a.Reason)
+			if !o.quiet {
+				fmt.Fprintf(stdout, "  skip  %-28s %s\n", text.Truncate(a.Task.Name, 27), a.Reason)
 			}
 			continue
 		}
 		due := a.NewDue.Format("2006-01-02")
 		next := a.NewNext.Format("2006-01-02")
-		if *dry {
-			if !*quiet {
-				fmt.Printf("  would roll  %-22s due %s → %s, next %s\n", text.Truncate(a.Task.Name, 21), fmtDate(a.Task.Due), due, next)
+		if o.dryRun {
+			if !o.quiet {
+				fmt.Fprintf(stdout, "  would roll  %-22s due %s → %s, next %s\n", text.Truncate(a.Task.Name, 21), fmtDate(a.Task.Due), due, next)
 			}
 			continue
 		}
@@ -129,17 +160,18 @@ func main() {
 		})
 		if err != nil {
 			failed++
-			fmt.Fprintf(os.Stderr, "  FAILED  %s: %v\n", a.Task.Name, err)
+			fmt.Fprintf(stderr, "  FAILED  %s: %v\n", a.Task.Name, err)
 			continue
 		}
-		if !*quiet {
-			fmt.Printf("  rolled  %-28s due %s → %s, next %s\n", text.Truncate(a.Task.Name, 27), fmtDate(a.Task.Due), due, next)
+		if !o.quiet {
+			fmt.Fprintf(stdout, "  rolled  %-28s due %s → %s, next %s\n", text.Truncate(a.Task.Name, 27), fmtDate(a.Task.Due), due, next)
 		}
 	}
-	fmt.Println(summaryLine(toRoll, failed, *dry))
+	fmt.Fprintln(stdout, summaryLine(toRoll, failed, o.dryRun))
 	if failed > 0 {
-		os.Exit(1)
+		return fmt.Errorf("%d task(s) failed", failed)
 	}
+	return nil
 }
 
 // summaryLine is the last line anytype-recur prints: what happened, or what
@@ -169,9 +201,4 @@ func fmtDate(t *time.Time) string {
 		return "—"
 	}
 	return t.Local().Format("2006-01-02")
-}
-
-func fatalf(format string, a ...any) {
-	fmt.Fprintf(os.Stderr, "anytype-recur: "+format+"\n", a...)
-	os.Exit(1)
 }

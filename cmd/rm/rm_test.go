@@ -43,3 +43,14 @@ func TestRmRemovesManifest(t *testing.T) {
 		t.Fatalf("manifest still present: %v", err)
 	}
 }
+
+func TestRmMissingManifest(t *testing.T) {
+	manager.Active = manager.Settings{PluginsDir: t.TempDir()}
+	cmd := NewRmCmd()
+	cmd.SilenceUsage = true
+	cmd.SilenceErrors = true
+	cmd.SetArgs([]string{"demo"})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("Execute(demo) error = nil, want remove error")
+	}
+}

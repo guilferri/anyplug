@@ -28,7 +28,7 @@ jobs:
       - name: Run Go Lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: latest
+          version: v2.16.0
           only-new-issues: 'true'
 
   test:
@@ -46,5 +46,8 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
-      - name: Run tests
-        run: make test
+      - name: Install go-test-coverage
+        run: go install github.com/vladopajic/go-test-coverage/v2@v2.23.1
+
+      - name: Run tests and check coverage
+        run: make cover-check

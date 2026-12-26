@@ -53,3 +53,10 @@ func TestRunCancelled(t *testing.T) {
 		t.Fatalf("Run() = %+v, want Err context.Canceled and exit %d", res, ExitCodeNotRun)
 	}
 }
+
+func TestRunDefaultTimeout(t *testing.T) {
+	res := Run(context.Background(), "/bin/sh", []string{"-c", "true"}, nil, 0)
+	if res.Err != nil || res.ExitCode != 0 {
+		t.Fatalf("Run(..., timeout 0) = %+v, want exit 0 and no error", res)
+	}
+}
