@@ -2,6 +2,10 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -206,5 +210,167 @@ func TestDaemonLoopStopsOnContextCancel(t *testing.T) {
 	}
 	if _, err := os.Stat(s.StatePath()); err != nil {
 		t.Errorf("state file missing after one tick: %v", err)
+	}
+}
+
+func writeJSON(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	if _, err := io.WriteString(w, body); err != nil {
+		t.Errorf("write response: %v", err)
+	}
+}
+
+func setPublishConfig(t *testing.T, s manager.Settings, apiURL, extra string) {
+	t.Helper()
+	cfg := `{"api_url":"` + apiURL + `","api_key":"k","publish":{"space_id":"ps"}` + extra + `}`
+	if err := os.WriteFile(s.ConfigPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDaemonAppliesEnabledControl(t *testing.T) {
+	s := testSettings(t)
+	writePlugin(t, s, "demo", `echo should not run`, "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/search") {
+			writeJSON(t, w, `{"data":[{"id":"o1","name":"demo","properties":{"plugin_enabled":false,"plugin_run_now":false}}],"has_more":false}`)
+			return
+		}
+		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	setPublishConfig(t, s, srv.URL, "")
+
+	if err := execute(t, "--once"); err != nil {
+		t.Fatalf("Execute(--once) error = %v, want nil", err)
+	}
+	b, err := os.ReadFile(filepath.Join(s.PluginsDir, "demo.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"enabled": false`) {
+		t.Errorf("manifest = %s, want enabled false written back", b)
+	}
+	if _, err := os.Stat(filepath.Join(s.StateDir, "log.jsonl")); !os.IsNotExist(err) {
+		t.Errorf("log.jsonl exists (%v), want the disabled plugin not run", err)
+	}
+}
+
+func TestDaemonRunNow(t *testing.T) {
+	s := testSettings(t)
+	writePlugin(t, s, "demo", `echo requested`, `,"enabled":false`)
+	var cleared bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/search"):
+			writeJSON(t, w, `{"data":[{"id":"o1","name":"demo","properties":{"plugin_enabled":false,"plugin_run_now":true}}],"has_more":false}`)
+		case r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/objects/o1"):
+			var body struct {
+				Ops []struct {
+					Set map[string]any `json:"set"`
+				} `json:"ops"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode patch: %v", err)
+			}
+			for _, op := range body.Ops {
+				if v, ok := op.Set["plugin_run_now"]; ok && v == false {
+					cleared = true
+				}
+			}
+			writeJSON(t, w, `{}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	setPublishConfig(t, s, srv.URL, "")
+
+	if err := execute(t, "--once"); err != nil {
+		t.Fatalf("Execute(--once) error = %v, want nil", err)
+	}
+	if !cleared {
+		t.Error("run_now was not cleared after the requested run")
+	}
+	b, err := os.ReadFile(filepath.Join(s.StateDir, "log.jsonl"))
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	if !strings.Contains(string(b), "requested") {
+		t.Errorf("log = %s, want the run_now plugin output", b)
+	}
+	manifest, err := os.ReadFile(filepath.Join(s.PluginsDir, "demo.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(manifest), `"enabled":false`) {
+		t.Errorf("manifest = %s, want enabled false kept", manifest)
+	}
+}
+
+func TestDaemonPublishReadErrorStillRuns(t *testing.T) {
+	s := testSettings(t)
+	writePlugin(t, s, "demo", `echo local`, "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	setPublishConfig(t, s, srv.URL, "")
+
+	if err := execute(t, "--once"); err != nil {
+		t.Fatalf("Execute(--once) error = %v, want nil when publishing is unreachable", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.StateDir, "log.jsonl")); err != nil {
+		t.Errorf("log.jsonl missing: %v, want the plugin to run anyway", err)
+	}
+}
+
+func TestDaemonPublisherConfigErrorStillRuns(t *testing.T) {
+	s := testSettings(t)
+	writePlugin(t, s, "demo", `echo local`, "")
+	cfg := `{"api_url":"http://127.0.0.1:1","key_file":"` + filepath.Join(t.TempDir(), "missing") + `","publish":{"space_id":"ps"}}`
+	if err := os.WriteFile(s.ConfigPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := execute(t, "--once"); err != nil {
+		t.Fatalf("Execute(--once) error = %v, want nil despite the publisher error", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.StateDir, "log.jsonl")); err != nil {
+		t.Errorf("log.jsonl missing: %v, want the plugin to run anyway", err)
+	}
+}
+
+func TestDaemonEnabledWriteBackError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	s := testSettings(t)
+	writePlugin(t, s, "demo", `echo local`, "")
+	manifestPath := filepath.Join(s.PluginsDir, "demo.json")
+	if err := os.Chmod(manifestPath, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(manifestPath, 0o644) })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/search"):
+			writeJSON(t, w, `{"data":[{"id":"o1","name":"demo","properties":{"plugin_enabled":false,"plugin_run_now":false}}],"has_more":false}`)
+		case r.Method == http.MethodPatch:
+			writeJSON(t, w, `{}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	setPublishConfig(t, s, srv.URL, "")
+
+	if err := execute(t, "--once"); err != nil {
+		t.Fatalf("Execute(--once) error = %v, want nil when the manifest cannot be written", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.StateDir, "log.jsonl")); err != nil {
+		t.Errorf("log.jsonl missing: %v, want the plugin to stay enabled and run", err)
 	}
 }

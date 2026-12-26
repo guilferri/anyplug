@@ -79,12 +79,39 @@ anyplug run <name> | --all        run now (prints the plugin's output)
 anyplug daemon [--tick 30s] [--once]
 anyplug add <manifest.json>       validate + install a manifest
 anyplug rm <name>                 remove a manifest
+anyplug space init [--space <id>] [--name AnyPlug]
 anyplug --version
 ```
 
 `anyplug daemon` is the scheduler: every tick it checks which enabled plugins
 are due (`last_run + every <= now`) and runs them one after another.
 `--once` checks once and exits, for a systemd timer if you prefer that.
+
+## AnyPlug space in Anytype
+
+`anyplug space init` creates (or completes) a dedicated Anytype space —
+**AnyPlug** — that mirrors plugin state and hosts two controls, all native
+Anytype objects:
+
+- type **Plugin** (`plugin`) with one object per manifest: `Enabled`, `Every`,
+  `Status` (Never / OK / Failed / Timeout), `Last run`, `Next run`, `Last exit`,
+  `Duration ms`, `Message`, `Output`, `Run now`, `Version`, `Description`;
+- a saved query **Plugins** sorted by name, pinned first in the space sidebar
+  as a `view` widget, so the live table is one click away inside Anytype;
+- a landing page **AnyPlug** describing the space.
+
+The ids live in `config.json` under `publish` (`space_id`, `type_key`,
+`query_id`, `view_id`, `widget_id`, `page_id`). When configured:
+
+- every run the daemon/`run` performs is mirrored into the plugin's object
+  (status, dates, exit code, duration, first-line message, output tail);
+- ticking **Run now** in Anytype runs the plugin on the daemon's next tick and
+  clears the checkbox;
+- toggling **Enabled** in Anytype writes `"enabled"` into the plugin's manifest
+  file (the other fields are kept) and starts/stops scheduling.
+
+Publishing is best effort: if the space is unreachable the daemon warns and
+keeps running plugins locally.
 
 ## Plugin manifest
 
@@ -185,8 +212,10 @@ A failed run is recorded and retried on the next interval.
 main.go               anyplug entry point (calls cmd.Execute)
 cmd/root.go           cobra root command; persistent flags --config, --plugins-dir, --state-dir
 cmd/list/ cmd/run/ cmd/daemon/ cmd/add/ cmd/rm/   one package per command (NewXxxCmd)
+cmd/space/            `space init`: creates/completes the AnyPlug space
 cmd/anytype-recur/    first plugin: recurrence rollover
 internal/manager/     shared settings, plugin env, runner glue, run log
+internal/publish/     Anytype mirror + enabled/run_now controls
 internal/anclient/    Local API client (v2 search + set_properties, typed APIError)
 internal/config/      config + credential loading
 internal/manifest/    manifest parsing/validation

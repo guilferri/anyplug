@@ -16,7 +16,17 @@ type PluginState struct {
 	LastExit       int        `json:"last_exit"`
 	LastDurationMs int64      `json:"last_duration_ms,omitempty"`
 	LastMessage    string     `json:"last_message,omitempty"`
+	LastStatus     string     `json:"last_status,omitempty"` // OK, Failed or Timeout
+	LastOutput     string     `json:"last_output,omitempty"`
 }
+
+// Status words recorded for a plugin's last run.
+const (
+	StatusNever   = "Never"
+	StatusOK      = "OK"
+	StatusFailed  = "Failed"
+	StatusTimeout = "Timeout"
+)
 
 // State is the whole state file.
 type State struct {

@@ -2,6 +2,10 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -247,5 +251,127 @@ func TestDefaultSettingsStateDirError(t *testing.T) {
 	t.Setenv("HOME", "")
 	if _, err := DefaultSettings(); err == nil {
 		t.Error("DefaultSettings() error = nil, want state-dir error")
+	}
+}
+
+func TestPublisher(t *testing.T) {
+	if pub, err := (Settings{}).Publisher(&config.Config{}); pub != nil || err != nil {
+		t.Errorf("Publisher(unconfigured) = %v, %v; want nil, nil", pub, err)
+	}
+	if pub, err := (Settings{}).Publisher(&config.Config{Publish: &config.Publish{SpaceID: "ps"}, APIKey: "k"}); pub == nil || err != nil {
+		t.Errorf("Publisher(configured) = %v, %v; want a client, nil", pub, err)
+	}
+	if _, err := (Settings{}).Publisher(&config.Config{Publish: &config.Publish{SpaceID: "ps"}}); err == nil {
+		t.Error("Publisher(no key) error = nil, want error")
+	}
+	badKey := &config.Config{Publish: &config.Publish{SpaceID: "ps"}, KeyFile: filepath.Join(t.TempDir(), "missing")}
+	if _, err := (Settings{}).Publisher(badKey); err == nil || !strings.Contains(err.Error(), "api key") {
+		t.Errorf("Publisher(unreadable key) error = %v, want api key error", err)
+	}
+}
+
+func TestSetPluginEnabled(t *testing.T) {
+	dir := t.TempDir()
+	script := writeScript(t, dir, `exit 0`)
+	body := `{"name":"demo","exec":"` + script + `","every":"1h","extra":"kept"}`
+	path := filepath.Join(dir, "demo.json")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := Settings{PluginsDir: dir}
+	ms, _ := s.Plugins()
+	if len(ms) != 1 {
+		t.Fatalf("Plugins() = %v, want one manifest", ms)
+	}
+	if err := s.SetPluginEnabled(ms[0], false); err != nil {
+		t.Fatalf("SetPluginEnabled() error = %v", err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["enabled"] != false || got["extra"] != "kept" || got["name"] != "demo" {
+		t.Errorf("manifest = %v, want enabled false, extra kept, name demo", got)
+	}
+
+	// A manifest built in code falls back to <PluginsDir>/<name>.json.
+	if err := s.SetPluginEnabled(manifest.Manifest{Name: "demo"}, true); err != nil {
+		t.Fatalf("SetPluginEnabled(fallback path) error = %v", err)
+	}
+	ms, _ = s.Plugins()
+	if len(ms) != 1 || !ms[0].IsEnabled() {
+		t.Errorf("manifest after enable = %+v, want enabled", ms)
+	}
+
+	if err := s.SetPluginEnabled(manifest.Manifest{Name: "missing"}, true); err == nil {
+		t.Error("SetPluginEnabled(missing) error = nil, want read error")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bad.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPluginEnabled(manifest.Manifest{Name: "bad"}, true); err == nil {
+		t.Error("SetPluginEnabled(bad json) error = nil, want parse error")
+	}
+}
+
+func TestStatusOf(t *testing.T) {
+	cases := []struct {
+		name string
+		res  runner.Result
+		want string
+	}{
+		{"ok", runner.Result{ExitCode: 0}, state.StatusOK},
+		{"failed exit", runner.Result{ExitCode: 2}, state.StatusFailed},
+		{"failed error", runner.Result{ExitCode: runner.ExitCodeNotRun, Err: os.ErrDeadlineExceeded}, state.StatusFailed},
+		{"timeout", runner.Result{ExitCode: runner.ExitCodeNotRun, TimedOut: true}, state.StatusTimeout},
+	}
+	for _, c := range cases {
+		if got := statusOf(c.res); got != c.want {
+			t.Errorf("statusOf(%s) = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRunOnePublishes(t *testing.T) {
+	var created int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/search"):
+			if _, err := io.WriteString(w, `{"data":[],"has_more":false}`); err != nil {
+				t.Errorf("write: %v", err)
+			}
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/objects"):
+			created++
+			if _, err := io.WriteString(w, `{"id":"new1"}`); err != nil {
+				t.Errorf("write: %v", err)
+			}
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	script := writeScript(t, dir, `echo published`)
+	cfg := &config.Config{
+		APIURL:  srv.URL,
+		APIKey:  "k",
+		Publish: &config.Publish{SpaceID: "ps"},
+	}
+	st := &state.State{Plugins: map[string]*state.PluginState{}}
+	res := (Settings{StateDir: filepath.Join(dir, "state")}).RunOne(context.Background(), cfg, st, manifest.Manifest{Name: "demo", Exec: script})
+	if res.Err != nil || res.ExitCode != 0 {
+		t.Fatalf("RunOne() = %+v, want exit 0", res)
+	}
+	if created != 1 {
+		t.Errorf("created = %d objects, want 1", created)
+	}
+	if ps := st.Plugins["demo"]; ps == nil || ps.LastStatus != state.StatusOK || ps.LastOutput == "" {
+		t.Errorf("state = %+v, want LastStatus OK and LastOutput set", ps)
 	}
 }

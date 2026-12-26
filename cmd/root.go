@@ -12,6 +12,7 @@ import (
 	"anyplug/cmd/list"
 	"anyplug/cmd/rm"
 	"anyplug/cmd/run"
+	"anyplug/cmd/space"
 	"anyplug/internal/manager"
 )
 
@@ -62,4 +63,5 @@ func init() {
 	rootCmd.AddCommand(daemon.NewDaemonCmd())
 	rootCmd.AddCommand(add.NewAddCmd())
 	rootCmd.AddCommand(rm.NewRmCmd())
+	rootCmd.AddCommand(space.NewSpaceCmd())
 }

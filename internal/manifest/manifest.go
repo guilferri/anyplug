@@ -30,7 +30,12 @@ type Manifest struct {
 	Enabled     *bool             `json:"enabled,omitempty"`
 	Timeout     string            `json:"timeout,omitempty"`
 	Env         map[string]string `json:"env,omitempty"`
+
+	sourcePath string // file the manifest was loaded from
 }
+
+// Source returns the file the manifest was loaded from ("" if built in code).
+func (m Manifest) Source() string { return m.sourcePath }
 
 // IsEnabled defaults to true when "enabled" is absent.
 func (m Manifest) IsEnabled() bool { return m.Enabled == nil || *m.Enabled }
@@ -141,6 +146,7 @@ func Load(dir string) ([]Manifest, []error) {
 			errs = append(errs, fmt.Errorf("%s: %w", n, err))
 			continue
 		}
+		m.sourcePath = path
 		seen[m.Name] = n
 		out = append(out, m)
 	}

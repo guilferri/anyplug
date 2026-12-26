@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"anyplug/internal/manager"
+	"anyplug/internal/publish"
 	"anyplug/internal/schedule"
 	"anyplug/internal/state"
 	"anyplug/internal/text"
@@ -69,10 +70,40 @@ func run(parent context.Context, tick time.Duration, once bool) error {
 		if err != nil {
 			return fmt.Errorf("state: %w", err)
 		}
+		pub, err := manager.Active.Publisher(cfg)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "anyplug: publish:", err)
+			pub = nil
+		}
+		var remote map[string]publish.Remote
+		if pub != nil {
+			remote, err = pub.Read(ctx)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "anyplug: publish:", err)
+				pub = nil
+			}
+		}
+		if pub != nil {
+			// Enabled is controlled from the Anytype object.
+			for i := range ms {
+				r, ok := remote[ms[i].Name]
+				if !ok || r.Enabled == ms[i].IsEnabled() {
+					continue
+				}
+				if err := manager.Active.SetPluginEnabled(ms[i], r.Enabled); err != nil {
+					fmt.Fprintln(os.Stderr, "anyplug: manifest:", err)
+					continue
+				}
+				enabled := r.Enabled
+				ms[i].Enabled = &enabled
+			}
+		}
 		now := time.Now()
 		var saveErr error
 		for _, m := range ms {
-			if !m.IsEnabled() {
+			r, hasRemote := remote[m.Name]
+			runNow := hasRemote && r.RunNow
+			if !runNow && !m.IsEnabled() {
 				continue
 			}
 			iv, err := m.Interval()
@@ -80,15 +111,22 @@ func run(parent context.Context, tick time.Duration, once bool) error {
 				fmt.Fprintln(os.Stderr, "anyplug: problem:", m.Name+":", err)
 				continue
 			}
-			ps := st.Plugins[m.Name]
-			var last *time.Time
-			if ps != nil {
-				last = ps.LastRun
-			}
-			if !schedule.Due(last, iv, now) {
-				continue
+			if !runNow {
+				ps := st.Plugins[m.Name]
+				var last *time.Time
+				if ps != nil {
+					last = ps.LastRun
+				}
+				if !schedule.Due(last, iv, now) {
+					continue
+				}
 			}
 			res := manager.Active.RunOne(ctx, cfg, st, m)
+			if runNow && pub != nil {
+				if err := pub.ClearRunNow(ctx, r.ID); err != nil {
+					fmt.Fprintln(os.Stderr, "anyplug: publish:", err)
+				}
+			}
 			status := "ok"
 			switch {
 			case res.TimedOut:

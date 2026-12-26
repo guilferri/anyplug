@@ -112,31 +112,24 @@ func (c *Client) do(ctx context.Context, method, path string, body any) ([]byte,
 	return data, nil
 }
 
-// taskFields are the task properties SearchTasks asks the API to return.
-var taskFields = []string{"name", "status", "recurrent", "done", "due_date", "next_due_date", "recur_interval"}
-
-// Task is one compact task row: only the properties the recurrence plugin reads.
-type Task struct {
-	ID            string
-	Name          string
-	Recurrent     bool
-	Done          bool
-	Status        string
-	DueDate       *time.Time
-	NextDueDate   *time.Time
-	RecurInterval []string
+// Object is one search row: its id, name and the requested properties (in the
+// API's encoding: checkbox → bool, select → [name], date → RFC3339 string).
+type Object struct {
+	ID         string
+	Name       string
+	Properties map[string]any
 }
 
-// SearchTasks lists the objects of a type through POST …/search (the
-// documented way to find objects — enumerating GET …/objects is discouraged)
-// and keeps the recurrence-relevant properties.
-func (c *Client) SearchTasks(ctx context.Context, typeKey string) ([]Task, error) {
+// Search returns every object of typeKey through POST …/search (the documented
+// way to find objects — enumerating GET …/objects is discouraged), asking for
+// the given fields.
+func (c *Client) Search(ctx context.Context, typeKey string, fields []string) ([]Object, error) {
 	const page = 100
-	var out []Task
+	var out []Object
 	seen := map[string]bool{}
 	for offset := 0; offset < 1_000_000; offset += page {
 		path := fmt.Sprintf("/v2/spaces/%s/search?limit=%d&offset=%d", url.PathEscape(c.SpaceID), page, offset)
-		body := map[string]any{"type": typeKey, "fields": taskFields}
+		body := map[string]any{"type": typeKey, "fields": fields}
 		data, err := c.do(ctx, http.MethodPost, path, body)
 		if err != nil {
 			return nil, err
@@ -157,11 +150,40 @@ func (c *Client) SearchTasks(ctx context.Context, typeKey string) ([]Task, error
 				continue
 			}
 			seen[r.ID] = true
-			out = append(out, taskFromRow(r.ID, r.Name, r.Properties))
+			out = append(out, Object{ID: r.ID, Name: r.Name, Properties: r.Properties})
 		}
 		if !resp.HasMore || len(resp.Data) == 0 {
 			break
 		}
+	}
+	return out, nil
+}
+
+// taskFields are the task properties SearchTasks asks the API to return.
+var taskFields = []string{"name", "status", "recurrent", "done", "due_date", "next_due_date", "recur_interval"}
+
+// Task is one compact task row: only the properties the recurrence plugin reads.
+type Task struct {
+	ID            string
+	Name          string
+	Recurrent     bool
+	Done          bool
+	Status        string
+	DueDate       *time.Time
+	NextDueDate   *time.Time
+	RecurInterval []string
+}
+
+// SearchTasks lists the tasks of the space (see Search) and keeps the
+// recurrence-relevant properties.
+func (c *Client) SearchTasks(ctx context.Context, typeKey string) ([]Task, error) {
+	objs, err := c.Search(ctx, typeKey, taskFields)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Task, 0, len(objs))
+	for _, o := range objs {
+		out = append(out, taskFromRow(o.ID, o.Name, o.Properties))
 	}
 	return out, nil
 }

@@ -16,6 +16,7 @@ import (
 	"anyplug/internal/anclient"
 	"anyplug/internal/config"
 	"anyplug/internal/manifest"
+	"anyplug/internal/publish"
 	"anyplug/internal/runner"
 	"anyplug/internal/state"
 	"anyplug/internal/text"
@@ -76,6 +77,45 @@ func (s Settings) Config() (*config.Config, error) {
 // Plugins loads the plugin manifests in PluginsDir.
 func (s Settings) Plugins() ([]manifest.Manifest, []error) {
 	return manifest.Load(s.PluginsDir)
+}
+
+// Publisher returns the Anytype publisher for the configured publish space, or
+// nil when publishing is not configured.
+func (s Settings) Publisher(cfg *config.Config) (*publish.Client, error) {
+	if cfg.Publish == nil || cfg.Publish.SpaceID == "" {
+		return nil, nil
+	}
+	key, err := cfg.Key()
+	if err != nil {
+		return nil, fmt.Errorf("api key: %w", err)
+	}
+	if key == "" {
+		return nil, errors.New("publish space configured but no API key")
+	}
+	return publish.New(anclient.New(cfg.APIURL, key, cfg.Publish.SpaceID), cfg.Publish), nil
+}
+
+// SetPluginEnabled writes the "enabled" flag into the plugin's manifest file,
+// keeping the other fields as the user wrote them.
+func (s Settings) SetPluginEnabled(m manifest.Manifest, enabled bool) error {
+	path := m.Source()
+	if path == "" {
+		path = filepath.Join(s.PluginsDir, m.Name+".json")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	raw["enabled"] = enabled
+	out, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(out, '\n'), 0o644)
 }
 
 // StatePath is state.json inside StateDir.
@@ -139,8 +179,8 @@ func (s Settings) AppendLog(m manifest.Manifest, res runner.Result) error {
 	return f.Close()
 }
 
-// RunOne runs one plugin, records the run in st and the log, and returns the
-// result.
+// RunOne runs one plugin, records the run in st, appends the log and mirrors
+// the result into the Anytype space when publishing is configured.
 func (s Settings) RunOne(ctx context.Context, cfg *config.Config, st *state.State, m manifest.Manifest) runner.Result {
 	res := runner.Run(ctx, config.ExpandHome(m.Exec), m.Args, s.PluginEnv(cfg, m), m.TimeoutDuration())
 	now := time.Now()
@@ -149,10 +189,31 @@ func (s Settings) RunOne(ctx context.Context, cfg *config.Config, st *state.Stat
 	ps.LastExit = res.ExitCode
 	ps.LastDurationMs = res.Duration.Milliseconds()
 	ps.LastMessage = text.Truncate(strings.TrimSpace(res.Output), 300)
+	ps.LastStatus = statusOf(res)
+	ps.LastOutput = text.Truncate(strings.TrimSpace(res.Output), 2000)
 	if err := s.AppendLog(m, res); err != nil {
 		fmt.Fprintln(os.Stderr, "anyplug: append log:", err)
 	}
+	if pub, err := s.Publisher(cfg); err != nil {
+		fmt.Fprintln(os.Stderr, "anyplug: publish:", err)
+	} else if pub != nil {
+		if _, err := pub.Publish(ctx, "", m, ps); err != nil {
+			fmt.Fprintln(os.Stderr, "anyplug: publish:", err)
+		}
+	}
 	return res
+}
+
+// statusOf maps a run result to the word published in plugin_status.
+func statusOf(res runner.Result) string {
+	switch {
+	case res.TimedOut:
+		return state.StatusTimeout
+	case res.ExitCode == 0 && res.Err == nil:
+		return state.StatusOK
+	default:
+		return state.StatusFailed
+	}
 }
 
 // Short returns the readable suffix of a long Anytype space id.

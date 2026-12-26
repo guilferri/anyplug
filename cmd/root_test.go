@@ -11,7 +11,7 @@ import (
 )
 
 func TestRootSubcommands(t *testing.T) {
-	for _, name := range []string{"add", "daemon", "list", "rm", "run"} {
+	for _, name := range []string{"add", "daemon", "list", "rm", "run", "space"} {
 		c, _, err := rootCmd.Find([]string{name})
 		if err != nil || c == nil || c.Name() != name {
 			t.Errorf("rootCmd.Find(%q) = %v, %v; want command %q", name, c, err, name)

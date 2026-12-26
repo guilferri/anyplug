@@ -11,13 +11,25 @@ import (
 	"strings"
 )
 
+// Publish is the Anytype space where anyplug mirrors plugin status and takes
+// its two controls (enabled, run_now). `anyplug space init` fills it in.
+type Publish struct {
+	SpaceID  string `json:"space_id,omitempty"`
+	TypeKey  string `json:"type_key,omitempty"`
+	QueryID  string `json:"query_id,omitempty"`
+	ViewID   string `json:"view_id,omitempty"`
+	WidgetID string `json:"widget_id,omitempty"`
+	PageID   string `json:"page_id,omitempty"`
+}
+
 // Config is ~/.config/anyplug/config.json. The manager owns the Anytype Local
 // API credentials: plugins receive them as environment variables.
 type Config struct {
-	APIURL  string `json:"api_url,omitempty"`
-	SpaceID string `json:"space_id,omitempty"`
-	KeyFile string `json:"key_file,omitempty"`
-	APIKey  string `json:"api_key,omitempty"` // discouraged; prefer key_file
+	APIURL  string   `json:"api_url,omitempty"`
+	SpaceID string   `json:"space_id,omitempty"`
+	KeyFile string   `json:"key_file,omitempty"`
+	APIKey  string   `json:"api_key,omitempty"` // discouraged; prefer key_file
+	Publish *Publish `json:"publish,omitempty"`
 }
 
 // ConfigDir is $XDG_CONFIG_HOME/anyplug, or ~/.config/anyplug.
@@ -82,6 +94,18 @@ func Load(path string) (*Config, error) {
 		return c, err
 	}
 	return c, nil
+}
+
+// Save writes the config file with 0600 permissions (it may hold an api_key).
+func Save(path string, c *Config) error {
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), 0o600)
 }
 
 // Key returns the Anytype API key: api_key, else the contents of key_file.
