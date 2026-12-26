@@ -31,6 +31,8 @@ func TestConfigAppliesEnvOverrides(t *testing.T) {
 }
 
 func TestConfigDefaultsURL(t *testing.T) {
+	t.Setenv("ANYTYPE_API_URL", "")
+	t.Setenv("ANYTYPE_SPACE_ID", "")
 	cfg, err := (Settings{ConfigPath: filepath.Join(t.TempDir(), "missing.json")}).Config()
 	if err != nil {
 		t.Fatalf("Config() error = %v", err)
@@ -109,14 +111,15 @@ func TestDefaultSettings(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/cfg")
 	t.Setenv("XDG_STATE_HOME", "/st")
 	t.Setenv("ANYPLUG_PLUGINS_DIR", "")
+	t.Setenv("ANYPLUG_STATE_DIR", "")
 	s, err := DefaultSettings()
 	if err != nil {
 		t.Fatalf("DefaultSettings() error = %v", err)
 	}
 	if s.ConfigPath != "/cfg/anyplug/config.json" || s.PluginsDir != "/cfg/anyplug/plugins" || s.StateDir != "/st/anyplug" {
-		t.Errorf("DefaultSettings() = %+v", s)
+		t.Errorf("DefaultSettings() = %+v, want ConfigPath=/cfg/anyplug/config.json PluginsDir=/cfg/anyplug/plugins StateDir=/st/anyplug", s)
 	}
-	if got := (Settings{StateDir: "/st/anyplug"}).StatePath(); got != "/st/anyplug/state.json" {
-		t.Errorf("StatePath() = %q", got)
+	if got, want := (Settings{StateDir: "/st/anyplug"}).StatePath(), "/st/anyplug/state.json"; got != want {
+		t.Errorf("StatePath() = %q, want %q", got, want)
 	}
 }

@@ -6,6 +6,7 @@ package manager
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -133,8 +134,7 @@ func (s Settings) AppendLog(m manifest.Manifest, res runner.Result) error {
 		return err
 	}
 	if _, err := f.Write(append(b, '\n')); err != nil {
-		_ = f.Close()
-		return err
+		return errors.Join(err, f.Close())
 	}
 	return f.Close()
 }

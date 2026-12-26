@@ -53,8 +53,12 @@ func run() error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(w, "PLUGIN\tON\tEVERY\tLAST RUN\tEXIT\tNEXT RUN\tDESCRIPTION")
 	for _, m := range ms {
-		// Load validated every manifest, so Interval cannot fail here.
-		iv, _ := m.Interval()
+		// Load validated every manifest, so an error here means the manifest
+		// changed on disk since it was read.
+		iv, err := m.Interval()
+		if err != nil {
+			return fmt.Errorf("manifest %s: %w", m.Name, err)
+		}
 		ps := st.Plugins[m.Name]
 		var last, next, exit string
 		if ps == nil {

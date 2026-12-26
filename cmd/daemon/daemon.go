@@ -67,9 +67,10 @@ func run(parent context.Context, tick time.Duration, once bool) error {
 	check := func() error {
 		st, err := state.Load(stPath)
 		if err != nil {
-			return err
+			return fmt.Errorf("state: %w", err)
 		}
 		now := time.Now()
+		var saveErr error
 		for _, m := range ms {
 			if !m.IsEnabled() {
 				continue
@@ -103,14 +104,14 @@ func run(parent context.Context, tick time.Duration, once bool) error {
 			}
 			fmt.Printf("%s  %-12s %s (%s)%s\n", time.Now().Format("2006-01-02 15:04:05"), m.Name, status, res.Duration.Round(time.Millisecond), msg)
 			if err := st.Save(stPath); err != nil {
-				fmt.Fprintln(os.Stderr, "state save:", err)
+				saveErr = fmt.Errorf("state save: %w", err)
 			}
 		}
-		return nil
+		return saveErr
 	}
 
 	if err := check(); err != nil {
-		return fmt.Errorf("state: %w", err)
+		return err
 	}
 	if once {
 		return nil
@@ -124,7 +125,7 @@ func run(parent context.Context, tick time.Duration, once bool) error {
 			return nil
 		case <-t.C:
 			if err := check(); err != nil {
-				fmt.Fprintln(os.Stderr, "anyplug: state:", err)
+				fmt.Fprintln(os.Stderr, "anyplug:", err)
 			}
 		}
 	}

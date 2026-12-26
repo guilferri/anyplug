@@ -74,16 +74,17 @@ func (s *State) Save(path string) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
 	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		return err
+		return errors.Join(err, tmp.Close(), os.Remove(tmpName))
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return errors.Join(err, os.Remove(tmpName))
 	}
 	if err := os.Chmod(tmpName, 0o644); err != nil {
-		return err
+		return errors.Join(err, os.Remove(tmpName))
 	}
-	return os.Rename(tmpName, path)
+	if err := os.Rename(tmpName, path); err != nil {
+		return errors.Join(err, os.Remove(tmpName))
+	}
+	return nil
 }

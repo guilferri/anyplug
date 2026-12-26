@@ -25,16 +25,16 @@ func TestSearchTasksPagination(t *testing.T) {
 			t.Errorf("Anytype-Version = %q, want %q", got, APIVersion)
 		}
 		if r.URL.Query().Get("offset") == "0" {
-			_, _ = io.WriteString(w, `{"data":[{"id":"a","name":"A","properties":{"recurrent":true,"status":["To Do"],"due_date":"2024-04-21T03:00:00Z","recur_interval":["Week(s)"]}}],"has_more":true}`)
+			writeBody(t, w, `{"data":[{"id":"a","name":"A","properties":{"recurrent":true,"status":["To Do"],"due_date":"2024-04-21T03:00:00Z","recur_interval":["Week(s)"]}}],"has_more":true}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"data":[{"id":"b","name":"B","properties":{"done":true,"status":["Done"]}}],"has_more":false}`)
+		writeBody(t, w, `{"data":[{"id":"b","name":"B","properties":{"done":true,"status":["Done"]}}],"has_more":false}`)
 	}))
 	defer srv.Close()
 
 	tasks, err := New(srv.URL, "k", "sp1").SearchTasks(context.Background(), "task")
 	if err != nil {
-		t.Fatalf("SearchTasks() error = %v", err)
+		t.Fatalf("SearchTasks() error = %v, want nil", err)
 	}
 	if len(tasks) != 2 {
 		t.Fatalf("SearchTasks() returned %d tasks, want 2", len(tasks))
@@ -69,7 +69,7 @@ func TestSetPropertiesBody(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 			t.Errorf("decode body: %v", err)
 		}
-		_, _ = io.WriteString(w, `{}`)
+		writeBody(t, w, `{}`)
 	}))
 	defer srv.Close()
 
@@ -84,7 +84,7 @@ func TestSetPropertiesBody(t *testing.T) {
 func TestNotFound(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"code":"not_found","message":"no such object"}`)
+		writeBody(t, w, `{"code":"not_found","message":"no such object"}`)
 	}))
 	defer srv.Close()
 
@@ -98,5 +98,12 @@ func TestNotFound(t *testing.T) {
 	}
 	if got, want := apiErr.Error(), "request failed with status 404 (not_found): no such object"; got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+func writeBody(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	if _, err := io.WriteString(w, body); err != nil {
+		t.Errorf("write response: %v", err)
 	}
 }

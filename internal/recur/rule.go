@@ -129,6 +129,27 @@ func dateAfter(t, now time.Time) bool {
 	return dt.After(dn)
 }
 
+// rollDates returns the next due date and the occurrence after it. The due
+// date is always at least one interval past due, then further while it is
+// still today or earlier.
+func rollDates(due time.Time, iv Interval, now time.Time) (time.Time, time.Time, error) {
+	cur := due.In(now.Location())
+	for {
+		next, ok := iv.Add(cur)
+		if !ok {
+			return time.Time{}, time.Time{}, fmt.Errorf("unknown interval unit %q", iv.Unit)
+		}
+		cur = next
+		if dateAfter(cur, now) {
+			after, ok := iv.Add(cur)
+			if !ok {
+				return time.Time{}, time.Time{}, fmt.Errorf("unknown interval unit %q", iv.Unit)
+			}
+			return cur, after, nil
+		}
+	}
+}
+
 // Plan returns one Action per recurring task. Tasks that are not recurring are
 // left out.
 //
@@ -158,20 +179,15 @@ func Plan(tasks []Task, now time.Time) []Action {
 			out = append(out, a)
 			continue
 		}
-		cur := t.Due.In(now.Location())
-		cur, ok := iv.Add(cur) // always past the occurrence that was completed
-		if !ok {
-			a.Reason = fmt.Sprintf("unknown interval unit %q", iv.Unit)
+		newDue, newNext, err := rollDates(*t.Due, iv, now)
+		if err != nil {
+			a.Reason = err.Error()
 			out = append(out, a)
 			continue
 		}
-		for !dateAfter(cur, now) {
-			cur, _ = iv.Add(cur) // ParseInterval only yields known units
-		}
-		next, _ := iv.Add(cur)
 		a.Roll = true
-		a.NewDue = cur
-		a.NewNext = next
+		a.NewDue = newDue
+		a.NewNext = newNext
 		out = append(out, a)
 	}
 	return out

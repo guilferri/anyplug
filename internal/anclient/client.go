@@ -102,7 +102,10 @@ func (c *Client) do(ctx context.Context, method, path string, body any) ([]byte,
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		apiErr := &APIError{Status: resp.StatusCode, Message: text.Snippet(data, 300)}
-		_ = json.Unmarshal(data, apiErr) // keep Code/Message from the wire when present
+		if err := json.Unmarshal(data, apiErr); err != nil || (apiErr.Code == "" && apiErr.Message == "") {
+			// Not a JSON error body: fall back to the raw snippet.
+			apiErr.Code, apiErr.Message = "", text.Snippet(data, 300)
+		}
 		apiErr.Status = resp.StatusCode
 		return nil, fmt.Errorf("%s %s: %w", method, path, apiErr)
 	}
