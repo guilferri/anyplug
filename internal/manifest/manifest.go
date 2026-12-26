@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"anyplug/internal/config"
 )
 
 // Manifest is one plugin definition, stored as <name>.json.
@@ -71,16 +73,19 @@ func (m Manifest) Interval() (time.Duration, error) {
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,31}$`)
 
+// ValidName reports whether name is a valid plugin name.
+func ValidName(name string) bool { return nameRe.MatchString(name) }
+
 // Validate checks the manifest without touching the filesystem beyond the
 // executable's presence.
 func (m Manifest) Validate() error {
-	if !nameRe.MatchString(m.Name) {
+	if !ValidName(m.Name) {
 		return fmt.Errorf("invalid name %q: lowercase letters, digits, - and _ (2-32 chars)", m.Name)
 	}
 	if strings.TrimSpace(m.Exec) == "" {
 		return errors.New("exec is required")
 	}
-	if _, err := os.Stat(ExpandHome(m.Exec)); err != nil {
+	if _, err := os.Stat(config.ExpandHome(m.Exec)); err != nil {
 		return fmt.Errorf("exec %q: %w", m.Exec, err)
 	}
 	if m.Timeout != "" {
@@ -94,22 +99,12 @@ func (m Manifest) Validate() error {
 	return nil
 }
 
-// ExpandHome replaces a leading "~/" with the user's home directory.
-func ExpandHome(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, strings.TrimPrefix(p, "~"))
-		}
-	}
-	return p
-}
-
 // Load reads every *.json manifest in dir. Invalid files are reported in the
 // returned error slice and left out of the result; loading never fails hard.
 func Load(dir string) ([]Manifest, []error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, []error{err}

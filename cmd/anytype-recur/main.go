@@ -1,4 +1,5 @@
-// anytype-recur — the first anyplug plugin: rolls recurring tasks forward.
+// Command anytype-recur is the first anyplug plugin: it rolls recurring tasks
+// forward.
 //
 // It reads every task with the "recurrent" checkbox, plans the rollover with
 // the pure rules in internal/recur, and (unless --dry-run) writes the new
@@ -21,6 +22,7 @@ import (
 	"anyplug/internal/anclient"
 	"anyplug/internal/config"
 	"anyplug/internal/recur"
+	"anyplug/internal/text"
 )
 
 func main() {
@@ -33,25 +35,36 @@ func main() {
 	quiet := flag.Bool("quiet", false, "only print the summary")
 	flag.Parse()
 
-	cfg, _ := config.Load(config.DefaultPath())
+	cfgPath, err := config.DefaultPath()
+	if err != nil {
+		fatalf("config path: %v", err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		fatalf("config: %v", err)
+	}
 
 	base := firstNonEmpty(*url, os.Getenv("ANYTYPE_API_URL"), cfg.APIURL, anclient.DefaultBaseURL)
 	spaceID := firstNonEmpty(*space, os.Getenv("ANYTYPE_SPACE_ID"), cfg.SpaceID)
 	apiKey := firstNonEmpty(*key, os.Getenv("ANYTYPE_API_KEY"))
 	if apiKey == "" {
 		if f := firstNonEmpty(*keyFile, os.Getenv("ANYTYPE_API_KEY_FILE"), cfg.KeyFile); f != "" {
-			if b, err := os.ReadFile(config.ExpandHome(f)); err == nil {
-				apiKey = strings.TrimSpace(string(b))
+			b, err := os.ReadFile(config.ExpandHome(f))
+			if err != nil {
+				fatalf("read key file: %v", err)
 			}
-		} else if k, err := cfg.Key(); err == nil {
+			apiKey = strings.TrimSpace(string(b))
+		} else if k, err := cfg.Key(); err != nil {
+			fatalf("api key: %v", err)
+		} else {
 			apiKey = k
 		}
 	}
 	if spaceID == "" {
-		fatal("no space id: pass --space or set ANYTYPE_SPACE_ID")
+		fatalf("no space id: pass --space or set ANYTYPE_SPACE_ID")
 	}
 	if apiKey == "" {
-		fatal("no API key: pass --key / --key-file or set ANYTYPE_API_KEY")
+		fatalf("no API key: pass --key / --key-file or set ANYTYPE_API_KEY")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -62,7 +75,7 @@ func main() {
 	cl := anclient.New(base, apiKey, spaceID)
 	rows, err := cl.SearchTasks(ctx, *typeKey)
 	if err != nil {
-		fatal("search tasks: %v", err)
+		fatalf("search tasks: %v", err)
 	}
 
 	var tasks []recur.Task
@@ -96,7 +109,7 @@ func main() {
 	for _, a := range acts {
 		if !a.Roll {
 			if !*quiet {
-				fmt.Printf("  skip  %-28s %s\n", trunc(a.Task.Name, 28), a.Reason)
+				fmt.Printf("  skip  %-28s %s\n", text.Truncate(a.Task.Name, 27), a.Reason)
 			}
 			continue
 		}
@@ -104,7 +117,7 @@ func main() {
 		next := a.NewNext.Format("2006-01-02")
 		if *dry {
 			if !*quiet {
-				fmt.Printf("  would roll  %-22s due %s → %s, next %s\n", trunc(a.Task.Name, 22), fmtDate(a.Task.Due), due, next)
+				fmt.Printf("  would roll  %-22s due %s → %s, next %s\n", text.Truncate(a.Task.Name, 21), fmtDate(a.Task.Due), due, next)
 			}
 			continue
 		}
@@ -120,16 +133,25 @@ func main() {
 			continue
 		}
 		if !*quiet {
-			fmt.Printf("  rolled  %-28s due %s → %s, next %s\n", trunc(a.Task.Name, 28), fmtDate(a.Task.Due), due, next)
+			fmt.Printf("  rolled  %-28s due %s → %s, next %s\n", text.Truncate(a.Task.Name, 27), fmtDate(a.Task.Due), due, next)
 		}
 	}
-	if toRoll > 0 && !*dry {
-		fmt.Printf("rolled %d task(s)\n", toRoll-failed)
-	} else if !*quiet {
-		fmt.Printf("nothing to roll\n")
-	}
+	fmt.Println(summaryLine(toRoll, failed, *dry))
 	if failed > 0 {
 		os.Exit(1)
+	}
+}
+
+// summaryLine is the last line anytype-recur prints: what happened, or what
+// --dry-run would have done. --quiet keeps the summary.
+func summaryLine(toRoll, failed int, dry bool) string {
+	switch {
+	case toRoll == 0:
+		return "nothing to roll"
+	case dry:
+		return fmt.Sprintf("would roll %d task(s)", toRoll)
+	default:
+		return fmt.Sprintf("rolled %d task(s)", toRoll-failed)
 	}
 }
 
@@ -149,15 +171,7 @@ func fmtDate(t *time.Time) string {
 	return t.Local().Format("2006-01-02")
 }
 
-func trunc(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n-1]) + "…"
-}
-
-func fatal(format string, a ...any) {
+func fatalf(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "anytype-recur: "+format+"\n", a...)
 	os.Exit(1)
 }

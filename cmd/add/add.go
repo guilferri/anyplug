@@ -38,7 +38,7 @@ func run(src string) error {
 		return fmt.Errorf("invalid manifest: %w", err)
 	}
 	if err := os.MkdirAll(manager.Active.PluginsDir, 0o755); err != nil {
-		return err
+		return fmt.Errorf("create %s: %w", manager.Active.PluginsDir, err)
 	}
 	dst := filepath.Join(manager.Active.PluginsDir, m.Name+".json")
 	if err := os.WriteFile(dst, b, 0o644); err != nil {

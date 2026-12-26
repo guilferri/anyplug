@@ -3,6 +3,8 @@ package state
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -21,18 +23,25 @@ type State struct {
 	Plugins map[string]*PluginState `json:"plugins"`
 }
 
-// Load reads the state file; a missing file is an empty state.
-func Load(path string) *State {
+// Load reads the state file; a missing file is an empty state. A file that
+// exists but cannot be read or parsed is an error: the caller must decide
+// whether to overwrite lost history.
+func Load(path string) (*State, error) {
 	s := &State{Plugins: map[string]*PluginState{}}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return s
+		if errors.Is(err, os.ErrNotExist) {
+			return s, nil
+		}
+		return nil, err
 	}
-	_ = json.Unmarshal(b, s)
+	if err := json.Unmarshal(b, s); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
 	if s.Plugins == nil {
 		s.Plugins = map[string]*PluginState{}
 	}
-	return s
+	return s, nil
 }
 
 // Get returns the state record for a plugin, creating it if needed.
@@ -48,18 +57,33 @@ func (s *State) Get(name string) *PluginState {
 	return p
 }
 
-// Save writes the state atomically.
+// Save writes the state atomically: a unique temp file in the same directory
+// is renamed over path, so a concurrent Save cannot expose a partial file.
 func (s *State) Save(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
+	b = append(b, '\n')
+	tmp, err := os.CreateTemp(dir, ".state-*.json")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }

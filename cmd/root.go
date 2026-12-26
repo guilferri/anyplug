@@ -15,17 +15,24 @@ import (
 	"anyplug/internal/manager"
 )
 
-var rootCmd = &cobra.Command{
-	Use:           "anyplug <command> [flags]",
-	Short:         "Plugin manager for the Anytype Local API",
-	Long:          "anyplug owns the Anytype Local API credentials, discovers plugin manifests\nand runs each plugin's executable on its schedule, recording every run.",
-	Version:       manager.Version,
-	SilenceUsage:  true,
-	SilenceErrors: true,
-}
+var (
+	rootCmd = &cobra.Command{
+		Use:           "anyplug <command> [flags]",
+		Short:         "Plugin manager for the Anytype Local API",
+		Long:          "anyplug owns the Anytype Local API credentials, discovers plugin manifests\nand runs each plugin's executable on its schedule, recording every run.",
+		Version:       manager.Version,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+	setupErr error
+)
 
 // Execute runs the root command.
 func Execute() {
+	if setupErr != nil {
+		fmt.Fprintf(os.Stderr, "✗ %v\n", setupErr)
+		os.Exit(1)
+	}
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "✗ %v\n", err)
 		os.Exit(1)
@@ -33,10 +40,16 @@ func Execute() {
 }
 
 func init() {
+	s, err := manager.DefaultSettings()
+	if err != nil {
+		setupErr = err
+	}
+	manager.Active = s
+
 	pf := rootCmd.PersistentFlags()
-	pf.StringVar(&manager.Active.ConfigPath, "config", manager.Active.ConfigPath, "config file")
-	pf.StringVar(&manager.Active.PluginsDir, "plugins-dir", manager.Active.PluginsDir, "plugin manifest directory")
-	pf.StringVar(&manager.Active.StateDir, "state-dir", manager.Active.StateDir, "state directory")
+	pf.StringVar(&manager.Active.ConfigPath, "config", s.ConfigPath, "config file")
+	pf.StringVar(&manager.Active.PluginsDir, "plugins-dir", s.PluginsDir, "plugin manifest directory")
+	pf.StringVar(&manager.Active.StateDir, "state-dir", s.StateDir, "state directory")
 
 	rootCmd.AddCommand(list.NewListCmd())
 	rootCmd.AddCommand(run.NewRunCmd())

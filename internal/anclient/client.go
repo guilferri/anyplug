@@ -10,8 +10,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+
+	"anyplug/internal/text"
 )
 
 // DefaultBaseURL is where the Anytype desktop app serves its Local API.
@@ -20,6 +23,9 @@ const DefaultBaseURL = "http://127.0.0.1:31009"
 // APIVersion is the Anytype-Version header value this client speaks
 // (same value as the community Go SDK's APIVersion).
 const APIVersion = "2025-11-08"
+
+// maxBody caps a response body; larger bodies are rejected as an error.
+const maxBody = 8 << 20
 
 // ErrNotFound matches any 404 from the API.
 var ErrNotFound = errors.New("not found")
@@ -31,6 +37,7 @@ type APIError struct {
 	Message string `json:"message"`
 }
 
+// Error implements the error interface.
 func (e *APIError) Error() string {
 	if e.Code == "" {
 		return fmt.Sprintf("request failed with status %d: %s", e.Status, e.Message)
@@ -38,6 +45,7 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("request failed with status %d (%s): %s", e.Status, e.Code, e.Message)
 }
 
+// Is reports whether target is ErrNotFound: any 404 matches.
 func (e *APIError) Is(target error) bool {
 	return target == ErrNotFound && e.Status == http.StatusNotFound
 }
@@ -85,9 +93,15 @@ func (c *Client) do(ctx context.Context, method, path string, body any) ([]byte,
 		return nil, fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: read response: %w", method, path, err)
+	}
+	if len(data) > maxBody {
+		return nil, fmt.Errorf("%s %s: response body exceeds %d bytes", method, path, maxBody)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		apiErr := &APIError{Status: resp.StatusCode, Message: snippet(data)}
+		apiErr := &APIError{Status: resp.StatusCode, Message: text.Snippet(data, 300)}
 		_ = json.Unmarshal(data, apiErr) // keep Code/Message from the wire when present
 		apiErr.Status = resp.StatusCode
 		return nil, fmt.Errorf("%s %s: %w", method, path, apiErr)
@@ -95,16 +109,8 @@ func (c *Client) do(ctx context.Context, method, path string, body any) ([]byte,
 	return data, nil
 }
 
-func snippet(b []byte) string {
-	s := strings.TrimSpace(string(b))
-	if len(s) > 300 {
-		s = s[:300] + "…"
-	}
-	return s
-}
-
-// TaskFields are the task properties SearchTasks asks the API to return.
-var TaskFields = []string{"name", "status", "recurrent", "done", "due_date", "next_due_date", "recur_interval"}
+// taskFields are the task properties SearchTasks asks the API to return.
+var taskFields = []string{"name", "status", "recurrent", "done", "due_date", "next_due_date", "recur_interval"}
 
 // Task is one compact task row: only the properties the recurrence plugin reads.
 type Task struct {
@@ -126,8 +132,8 @@ func (c *Client) SearchTasks(ctx context.Context, typeKey string) ([]Task, error
 	var out []Task
 	seen := map[string]bool{}
 	for offset := 0; offset < 1_000_000; offset += page {
-		path := fmt.Sprintf("/v2/spaces/%s/search?limit=%d&offset=%d", c.SpaceID, page, offset)
-		body := map[string]any{"type": typeKey, "fields": TaskFields}
+		path := fmt.Sprintf("/v2/spaces/%s/search?limit=%d&offset=%d", url.PathEscape(c.SpaceID), page, offset)
+		body := map[string]any{"type": typeKey, "fields": taskFields}
 		data, err := c.do(ctx, http.MethodPost, path, body)
 		if err != nil {
 			return nil, err
@@ -220,6 +226,6 @@ func (c *Client) SetProperties(ctx context.Context, id string, props map[string]
 			map[string]any{"op": "set_properties", "set": props},
 		},
 	}
-	_, err := c.do(ctx, http.MethodPatch, fmt.Sprintf("/v2/spaces/%s/objects/%s", c.SpaceID, id), body)
+	_, err := c.do(ctx, http.MethodPatch, fmt.Sprintf("/v2/spaces/%s/objects/%s", url.PathEscape(c.SpaceID), url.PathEscape(id)), body)
 	return err
 }

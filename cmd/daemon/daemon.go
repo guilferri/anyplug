@@ -14,6 +14,7 @@ import (
 	"anyplug/internal/manager"
 	"anyplug/internal/schedule"
 	"anyplug/internal/state"
+	"anyplug/internal/text"
 )
 
 // NewDaemonCmd returns the "anyplug daemon" command.
@@ -26,9 +27,14 @@ func NewDaemonCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "daemon",
 		Short: "Run the scheduler loop",
-		Args:  cobra.NoArgs,
+		Long: "Run the scheduler loop: every tick, run the enabled plugins that are due.\n" +
+			"Manifests are read once at startup — restart the daemon after adding or\nediting a plugin.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return run(tick, once)
+			if tick <= 0 {
+				return fmt.Errorf("--tick must be positive, got %s", tick)
+			}
+			return run(cmd.Context(), tick, once)
 		},
 	}
 	cmd.Flags().DurationVar(&tick, "tick", 30*time.Second, "how often to look for due plugins")
@@ -36,14 +42,20 @@ func NewDaemonCmd() *cobra.Command {
 	return cmd
 }
 
-func run(tick time.Duration, once bool) error {
+func run(parent context.Context, tick time.Duration, once bool) error {
+	if tick <= 0 {
+		return fmt.Errorf("tick must be positive, got %s", tick)
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
 	cfg, err := manager.Active.Config()
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
 	stPath := manager.Active.StatePath()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	ms, problems := manager.Active.Plugins()
@@ -52,8 +64,11 @@ func run(tick time.Duration, once bool) error {
 	}
 	fmt.Printf("anyplug daemon — %d plugin(s), tick %s\n", len(ms), tick.Round(time.Second))
 
-	check := func() {
-		st := state.Load(stPath)
+	check := func() error {
+		st, err := state.Load(stPath)
+		if err != nil {
+			return err
+		}
 		now := time.Now()
 		for _, m := range ms {
 			if !m.IsEnabled() {
@@ -61,6 +76,7 @@ func run(tick time.Duration, once bool) error {
 			}
 			iv, err := m.Interval()
 			if err != nil {
+				fmt.Fprintln(os.Stderr, "anyplug: problem:", m.Name+":", err)
 				continue
 			}
 			ps := st.Plugins[m.Name]
@@ -73,14 +89,16 @@ func run(tick time.Duration, once bool) error {
 			}
 			res := manager.Active.RunOne(ctx, cfg, st, m)
 			status := "ok"
-			if res.ExitCode != 0 || res.Err != nil {
+			switch {
+			case res.TimedOut:
+				status = "timeout"
+			case res.Err != nil:
+				status = "error"
+			case res.ExitCode != 0:
 				status = fmt.Sprintf("exit %d", res.ExitCode)
-				if res.TimedOut {
-					status = "timeout"
-				}
 			}
 			msg := ""
-			if line := manager.FirstLine(res.Output); line != "" {
+			if line := text.FirstLine(res.Output); line != "" {
 				msg = " — " + line
 			}
 			fmt.Printf("%s  %-12s %s (%s)%s\n", time.Now().Format("2006-01-02 15:04:05"), m.Name, status, res.Duration.Round(time.Millisecond), msg)
@@ -88,9 +106,12 @@ func run(tick time.Duration, once bool) error {
 				fmt.Fprintln(os.Stderr, "state save:", err)
 			}
 		}
+		return nil
 	}
 
-	check()
+	if err := check(); err != nil {
+		return fmt.Errorf("state: %w", err)
+	}
 	if once {
 		return nil
 	}
@@ -102,7 +123,9 @@ func run(tick time.Duration, once bool) error {
 			fmt.Println("anyplug daemon: stopping")
 			return nil
 		case <-t.C:
-			check()
+			if err := check(); err != nil {
+				fmt.Fprintln(os.Stderr, "anyplug: state:", err)
+			}
 		}
 	}
 }

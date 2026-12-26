@@ -5,6 +5,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,36 +20,52 @@ type Config struct {
 	APIKey  string `json:"api_key,omitempty"` // discouraged; prefer key_file
 }
 
-// ConfigDir is $XDG_CONFIG_HOME/anyplug (default ~/.config/anyplug).
-func ConfigDir() string {
+// ConfigDir is $XDG_CONFIG_HOME/anyplug, or ~/.config/anyplug.
+func ConfigDir() (string, error) {
 	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
-		return filepath.Join(x, "anyplug")
+		return filepath.Join(x, "anyplug"), nil
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "anyplug")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("config dir: %w", err)
+	}
+	return filepath.Join(home, ".config", "anyplug"), nil
 }
 
 // DefaultPath is the config file path.
-func DefaultPath() string { return filepath.Join(ConfigDir(), "config.json") }
+func DefaultPath() (string, error) {
+	dir, err := ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "config.json"), nil
+}
 
 // PluginsDir is where plugin manifests (*.json) live.
-func PluginsDir() string {
+func PluginsDir() (string, error) {
 	if x := os.Getenv("ANYPLUG_PLUGINS_DIR"); x != "" {
-		return x
+		return x, nil
 	}
-	return filepath.Join(ConfigDir(), "plugins")
+	dir, err := ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "plugins"), nil
 }
 
 // StateDir is where state.json and log.jsonl live.
-func StateDir() string {
+func StateDir() (string, error) {
 	if x := os.Getenv("ANYPLUG_STATE_DIR"); x != "" {
-		return x
+		return x, nil
 	}
 	if x := os.Getenv("XDG_STATE_HOME"); x != "" {
-		return filepath.Join(x, "anyplug")
+		return filepath.Join(x, "anyplug"), nil
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "state", "anyplug")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("state dir: %w", err)
+	}
+	return filepath.Join(home, ".local", "state", "anyplug"), nil
 }
 
 // Load reads the config file; a missing file is an empty config.
@@ -82,7 +99,8 @@ func (c *Config) Key() (string, error) {
 	return "", nil
 }
 
-// ExpandHome replaces a leading "~/" with the home directory.
+// ExpandHome replaces a leading "~" with the home directory. A path that
+// cannot be expanded is returned unchanged.
 func ExpandHome(p string) string {
 	if p == "~" || strings.HasPrefix(p, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {

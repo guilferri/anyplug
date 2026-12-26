@@ -6,6 +6,7 @@ package manager
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"anyplug/internal/manifest"
 	"anyplug/internal/runner"
 	"anyplug/internal/state"
+	"anyplug/internal/text"
 )
 
 // Version is stamped at build time:
@@ -31,11 +33,25 @@ type Settings struct {
 	StateDir   string
 }
 
-// Active is the Settings every command uses.
-var Active = Settings{
-	ConfigPath: config.DefaultPath(),
-	PluginsDir: config.PluginsDir(),
-	StateDir:   config.StateDir(),
+// Active is the Settings every command uses; cmd/root.go fills it in init.
+var Active Settings
+
+// DefaultSettings resolves the default paths. It fails when a path needs the
+// home directory and none is available.
+func DefaultSettings() (Settings, error) {
+	cfgPath, err := config.DefaultPath()
+	if err != nil {
+		return Settings{}, err
+	}
+	plugins, err := config.PluginsDir()
+	if err != nil {
+		return Settings{}, err
+	}
+	stateDir, err := config.StateDir()
+	if err != nil {
+		return Settings{}, err
+	}
+	return Settings{ConfigPath: cfgPath, PluginsDir: plugins, StateDir: stateDir}, nil
 }
 
 // Config loads config.json and applies the ANYTYPE_* environment overrides.
@@ -80,7 +96,9 @@ func (s Settings) PluginEnv(cfg *config.Config, m manifest.Manifest) []string {
 	if cfg.SpaceID != "" {
 		env = append(env, "ANYTYPE_SPACE_ID="+cfg.SpaceID)
 	}
-	if k, err := cfg.Key(); err == nil && k != "" {
+	if k, err := cfg.Key(); err != nil {
+		fmt.Fprintln(os.Stderr, "anyplug: api key:", err)
+	} else if k != "" {
 		env = append(env, "ANYTYPE_API_KEY="+k)
 	}
 	return env
@@ -95,50 +113,46 @@ type logEntry struct {
 }
 
 // AppendLog appends one run record to log.jsonl in StateDir.
-func (s Settings) AppendLog(m manifest.Manifest, res runner.Result) {
+func (s Settings) AppendLog(m manifest.Manifest, res runner.Result) error {
 	if err := os.MkdirAll(s.StateDir, 0o755); err != nil {
-		return
+		return err
 	}
 	e := logEntry{
 		Time:       time.Now().UTC().Format(time.RFC3339),
 		Plugin:     m.Name,
 		Exit:       res.ExitCode,
 		DurationMs: res.Duration.Milliseconds(),
-		Output:     Truncate(res.Output, 4000),
+		Output:     text.Truncate(res.Output, 4000),
 	}
 	b, err := json.Marshal(e)
 	if err != nil {
-		return
+		return err
 	}
 	f, err := os.OpenFile(filepath.Join(s.StateDir, "log.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
-		return
+		return err
 	}
-	defer f.Close()
-	f.Write(append(b, '\n'))
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // RunOne runs one plugin, records the run in st and the log, and returns the
 // result.
 func (s Settings) RunOne(ctx context.Context, cfg *config.Config, st *state.State, m manifest.Manifest) runner.Result {
-	res := runner.Run(ctx, manifest.ExpandHome(m.Exec), m.Args, s.PluginEnv(cfg, m), m.TimeoutDuration())
+	res := runner.Run(ctx, config.ExpandHome(m.Exec), m.Args, s.PluginEnv(cfg, m), m.TimeoutDuration())
 	now := time.Now()
 	ps := st.Get(m.Name)
 	ps.LastRun = &now
 	ps.LastExit = res.ExitCode
 	ps.LastDurationMs = res.Duration.Milliseconds()
-	ps.LastMessage = Truncate(strings.TrimSpace(res.Output), 300)
-	s.AppendLog(m, res)
-	return res
-}
-
-// Truncate cuts s to n runes, adding an ellipsis when it had to cut.
-func Truncate(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
+	ps.LastMessage = text.Truncate(strings.TrimSpace(res.Output), 300)
+	if err := s.AppendLog(m, res); err != nil {
+		fmt.Fprintln(os.Stderr, "anyplug: append log:", err)
 	}
-	return string(r[:n]) + "…"
+	return res
 }
 
 // Short returns the readable suffix of a long Anytype space id.
@@ -167,13 +181,4 @@ func HumanInterval(d time.Duration) string {
 		return "@weekly"
 	}
 	return d.String()
-}
-
-// FirstLine returns the first line of s, capped at 120 runes.
-func FirstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	return Truncate(s, 120)
 }

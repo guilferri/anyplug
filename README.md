@@ -169,6 +169,7 @@ internal/manifest/    manifest parsing/validation
 internal/schedule/    "is it due?"
 internal/runner/      subprocess runner with timeout
 internal/state/       last-run state
+internal/text/        rune-safe truncation helpers
 internal/recur/       pure recurrence rules (no I/O — liftable into anytype-heart)
 contrib/              systemd unit
 examples/             a manifest

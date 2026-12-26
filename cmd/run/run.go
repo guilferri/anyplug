@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -22,21 +24,32 @@ func NewRunCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "run <name>",
 		Short: "Run one plugin now (or every enabled plugin with --all)",
-		Args:  cobra.MaximumNArgs(1),
+		Long: "Run one plugin now, or every enabled plugin with --all.\n" +
+			"Naming a plugin runs it even when it is disabled; --all runs enabled plugins only.",
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return run(all, args)
+			return run(cmd.Context(), all, args)
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "run every enabled plugin")
 	return cmd
 }
 
-func run(all bool, args []string) error {
+func run(parent context.Context, all bool, args []string) error {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	cfg, err := manager.Active.Config()
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	ms, _ := manager.Active.Plugins()
+	ms, problems := manager.Active.Plugins()
+	for _, p := range problems {
+		fmt.Fprintln(os.Stderr, "anyplug: problem:", p)
+	}
 	byName := map[string]manifest.Manifest{}
 	for _, m := range ms {
 		byName[m.Name] = m
@@ -65,8 +78,10 @@ func run(all bool, args []string) error {
 	}
 
 	stPath := manager.Active.StatePath()
-	st := state.Load(stPath)
-	ctx := context.Background()
+	st, err := state.Load(stPath)
+	if err != nil {
+		return fmt.Errorf("state: %w", err)
+	}
 	failed := false
 	for _, m := range targets {
 		start := time.Now()
@@ -86,7 +101,10 @@ func run(all bool, args []string) error {
 		}
 	}
 	if err := st.Save(stPath); err != nil {
-		fmt.Fprintln(os.Stderr, "state save:", err)
+		if failed {
+			return fmt.Errorf("one or more plugins failed; state save: %w", err)
+		}
+		return fmt.Errorf("state save: %w", err)
 	}
 	if failed {
 		return fmt.Errorf("one or more plugins failed")

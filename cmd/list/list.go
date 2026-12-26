@@ -33,21 +33,27 @@ func run() error {
 		return fmt.Errorf("config: %w", err)
 	}
 	ms, problems := manager.Active.Plugins()
-	st := state.Load(manager.Active.StatePath())
+	st, err := state.Load(manager.Active.StatePath())
+	if err != nil {
+		return fmt.Errorf("state: %w", err)
+	}
 
-	key, _ := cfg.Key()
 	keyState := "missing"
-	if key != "" {
+	if k, err := cfg.Key(); err != nil {
+		keyState = "unreadable"
+		fmt.Fprintln(os.Stderr, "anyplug: api key:", err)
+	} else if k != "" {
 		keyState = "set"
 	}
 	fmt.Printf("anyplug %s · api %s · space %s · key %s\n", manager.Version, cfg.APIURL, manager.Short(cfg.SpaceID), keyState)
 	for _, p := range problems {
-		fmt.Fprintln(os.Stderr, "  problem:", p)
+		fmt.Fprintln(os.Stderr, "anyplug: problem:", p)
 	}
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(w, "PLUGIN\tON\tEVERY\tLAST RUN\tEXIT\tNEXT RUN\tDESCRIPTION")
 	for _, m := range ms {
+		// Load validated every manifest, so Interval cannot fail here.
 		iv, _ := m.Interval()
 		ps := st.Plugins[m.Name]
 		var last, next, exit string
@@ -69,7 +75,9 @@ func run() error {
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", m.Name, on, manager.HumanInterval(iv), last, exit, next, m.Description)
 	}
-	w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
 	if len(ms) == 0 {
 		fmt.Println("\nno plugins installed — add one with: anyplug add <manifest.json>")
 	}

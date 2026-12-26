@@ -1,11 +1,10 @@
 package recur
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
-
-func brt() *time.Location { return time.FixedZone("BRT", -3*3600) }
 
 func must(t *testing.T, s string) time.Time {
 	t.Helper()
@@ -42,7 +41,7 @@ func TestPlanDoneToday(t *testing.T) {
 		t.Fatalf("want a roll, got %+v", acts)
 	}
 	if got := acts[0].NewDue.UTC().Format(time.RFC3339); got != "2027-01-02T03:00:00Z" {
-		t.Errorf("new due = %s", got)
+		t.Errorf("new due = %s, want 2027-01-02T03:00:00Z", got)
 	}
 }
 
@@ -51,8 +50,11 @@ func TestPlanDoneFutureDue(t *testing.T) {
 	now := must(t, "2026-12-26T04:41:00Z")
 	due := must(t, "2026-12-27T03:00:00Z")
 	acts := Plan([]Task{{ID: "1", Recurrent: true, Done: true, Due: &due, IntervalName: "Week(s)"}}, now)
+	if len(acts) != 1 {
+		t.Fatalf("got %d actions, want 1: %+v", len(acts), acts)
+	}
 	if !acts[0].Roll || acts[0].NewDue.UTC().Format(time.RFC3339) != "2027-01-03T03:00:00Z" {
-		t.Errorf("got %+v", acts)
+		t.Errorf("got %+v, want roll with due 2027-01-03T03:00:00Z", acts[0])
 	}
 }
 
@@ -89,5 +91,23 @@ func TestParseInterval(t *testing.T) {
 	}
 	if _, err := ParseInterval("Fortnight(s)"); err == nil {
 		t.Error("fortnight should fail")
+	}
+}
+
+func ExampleParseInterval() {
+	iv, _ := ParseInterval("Week(s)")
+	due := time.Date(2026, 12, 26, 3, 0, 0, 0, time.UTC)
+	next, _ := iv.Add(due)
+	fmt.Println(iv, next.Format("2006-01-02"))
+	// Output: weekly 2027-01-02
+}
+
+func TestIntervalAdd(t *testing.T) {
+	base := must(t, "2026-12-26T03:00:00Z")
+	if got, ok := (Interval{Unit: "week", N: 2}).Add(base); !ok || !got.Equal(base.AddDate(0, 0, 14)) {
+		t.Errorf("Add(week, 2) = %v, %v; want %v, true", got, ok, base.AddDate(0, 0, 14))
+	}
+	if got, ok := (Interval{Unit: "fortnight"}).Add(base); ok || !got.Equal(base) {
+		t.Errorf("Add(unknown) = %v, %v; want %v, false", got, ok, base)
 	}
 }

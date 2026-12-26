@@ -49,27 +49,27 @@ func ParseInterval(s string) (Interval, error) {
 	return Interval{Unit: unit, N: 1}, nil
 }
 
-// Add steps t forward by the interval.
-func (iv Interval) Add(t time.Time) time.Time {
+// Add steps t forward by the interval. ok is false when the unit is unknown.
+func (iv Interval) Add(t time.Time) (time.Time, bool) {
 	n := iv.N
-	if n == 0 {
+	if n <= 0 {
 		n = 1
 	}
 	switch iv.Unit {
 	case "minute":
-		return t.Add(time.Duration(n) * time.Minute)
+		return t.Add(time.Duration(n) * time.Minute), true
 	case "hour":
-		return t.Add(time.Duration(n) * time.Hour)
+		return t.Add(time.Duration(n) * time.Hour), true
 	case "day":
-		return t.AddDate(0, 0, n)
+		return t.AddDate(0, 0, n), true
 	case "week":
-		return t.AddDate(0, 0, 7*n)
+		return t.AddDate(0, 0, 7*n), true
 	case "month":
-		return t.AddDate(0, n, 0)
+		return t.AddDate(0, n, 0), true
 	case "year":
-		return t.AddDate(n, 0, 0)
+		return t.AddDate(n, 0, 0), true
 	}
-	return t
+	return t, false
 }
 
 // String renders the interval for logs.
@@ -159,13 +159,19 @@ func Plan(tasks []Task, now time.Time) []Action {
 			continue
 		}
 		cur := t.Due.In(now.Location())
-		cur = iv.Add(cur) // always past the occurrence that was completed
-		for !dateAfter(cur, now) {
-			cur = iv.Add(cur)
+		cur, ok := iv.Add(cur) // always past the occurrence that was completed
+		if !ok {
+			a.Reason = fmt.Sprintf("unknown interval unit %q", iv.Unit)
+			out = append(out, a)
+			continue
 		}
+		for !dateAfter(cur, now) {
+			cur, _ = iv.Add(cur) // ParseInterval only yields known units
+		}
+		next, _ := iv.Add(cur)
 		a.Roll = true
 		a.NewDue = cur
-		a.NewNext = iv.Add(cur)
+		a.NewNext = next
 		out = append(out, a)
 	}
 	return out
