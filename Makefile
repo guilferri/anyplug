@@ -4,7 +4,7 @@ all: build
 
 GO ?= go
 PREFIX ?= $(HOME)/.local/bin
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+VERSION ?= $(shell v=$$(git describe --tags --always --dirty 2>/dev/null | sed 's/^v//'); echo $${v:-dev})
 GOLANGCI_LINT_VERSION ?= v2.16.0
 GO_TEST_COVERAGE_VERSION ?= v2.23.1
 COVERPROFILE ?= cover.out

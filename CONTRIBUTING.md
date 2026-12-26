@@ -69,6 +69,30 @@ upgrade on the next `anyplug space init`.
 - Bump the plugin's `version` and `requires` in its manifest and update its
   `install` / `howto` fields — they are published into Anytype.
 
+## Versioning and releases
+
+Versions are automated: do not bump version numbers by hand.
+
+- Use Conventional Commits for PR titles (`feat: …`, `fix: …`, `docs: …`,
+  `chore: …`, plus an optional `(scope)`). CI checks the PR title. The release
+  bump is derived from commits merged since the last `v*` tag:
+  - `feat:` → minor
+  - `fix:`, `perf:` → patch
+  - `type!:` or a `BREAKING CHANGE:` footer → major (minor while the major
+    version is 0)
+  - `docs:`, `chore:`, `ci:`, `test:`, `refactor:`, `style:`, `build:`,
+    `revert:` → no release on their own
+- On every push to `main`, `.github/workflows/release.yml` reads the commits
+  since the last tag via `scripts/next-version.sh`, creates the next annotated
+  tag, cross-builds `anyplug` and `anytype-recur` for linux/darwin/windows
+  (amd64/arm64), writes `checksums.txt` and publishes a GitHub Release with
+  generated notes.
+- Pushing a `v*` tag by hand runs the same release job (seeding or forcing a
+  release); otherwise leave tags to the workflow. `make build` stamps the
+  version from `git describe` with the leading `v` stripped.
+- Plugin manifests (`version`, `requires`) are versioned separately from
+  anyplug releases and are bumped in the PR that changes the plugin.
+
 ## Security and privacy
 
 - Never log, embed or commit API keys, tokens, wallet keys or user data.

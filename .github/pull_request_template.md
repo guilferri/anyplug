@@ -2,6 +2,8 @@
 
 <!-- What does this PR add/remove/fix/replace? Link the issue it closes. -->
 
+<!-- PR title: use Conventional Commits (feat:, fix:, docs:, chore: …); it drives automated releases. -->
+
 Closes #
 
 ## Type
