@@ -45,7 +45,10 @@ make cover        # coverage profile + total statement coverage
 make cover-html   # coverage.html with annotated source
 make cover-check  # tests + thresholds; same gate CI runs
 make lint         # golangci-lint run ./...
+make check        # vet + lint + coverage gate (what CI runs)
 ```
+
+Changes land through pull requests; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 Go's profile is statement based (lines) plus per-function percentages via
 `go tool cover -func`; Go has no native branch-coverage mode, so control-flow
